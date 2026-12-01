@@ -24,6 +24,9 @@ class Light:
     # A white that bulbs with colour temperatures get as one, like Hue's white
     # scenes (their white LEDs, rather than mixing it from colours).
     as_temperature: bool = False
+    # A richer colour, nearer the edge of what a Hue colour bulb can show, for
+    # Hue bulbs to have instead of `xy_color` (see Palette.rich).
+    rich_xy: tuple[float, float] | None = None
 
     def rounded(self) -> Light:
         return Light(
@@ -31,17 +34,22 @@ class Light:
             (round(self.xy_color[0], 4), round(self.xy_color[1], 4)),
             round(self.kelvin),
             self.as_temperature,
+            (round(self.rich_xy[0], 4), round(self.rich_xy[1], 4)) if self.rich_xy else None,
         )
 
     def scaled(self, level: float) -> Light:
         """This at `level` times the brightness (between 1% and 100%)."""
         if level == 1:
             return self
-        return Light(min(max(round(self.brightness_pct * level), 1), 100), self.xy_color, self.kelvin, self.as_temperature)
+        return Light(
+            min(max(round(self.brightness_pct * level), 1), 100), self.xy_color, self.kelvin, self.as_temperature, self.rich_xy
+        )
 
-    def colour_data(self) -> dict[str, Any]:
-        """light.turn_on data for bulbs with colour."""
-        return {"brightness_pct": self.brightness_pct, "xy_color": list(self.xy_color)}
+    def colour_data(self, rich: bool = False) -> dict[str, Any]:
+        """light.turn_on data for bulbs with colour: for Hue bulbs (`rich`),
+        the richer colour, if there is one."""
+        xy = self.rich_xy if rich and self.rich_xy else self.xy_color
+        return {"brightness_pct": self.brightness_pct, "xy_color": list(xy)}
 
     def white_data(self) -> dict[str, Any]:
         """light.turn_on data for the rest (Home Assistant drops the colour
@@ -79,11 +87,16 @@ class Palette:
     colours: tuple[tuple[float, float, float], ...]
     white: Light
     drift_minutes: int = 3
+    # For Hue colour bulbs, which show more than other bulbs: a richer xy
+    # colour for each of `colours` (or None to keep it as it is), further
+    # from white along the same line, so the same colour, only more vivid.
+    rich: tuple[tuple[float, float] | None, ...] = ()
 
     def colour(self, index: int) -> Light:
         """The light for a colour bulb at `index` (round the palette)."""
         x, y, brightness = self.colours[index % len(self.colours)]
-        return Light(brightness, (x, y), self.white.kelvin)
+        rich = self.rich[index % len(self.colours)] if self.rich else None
+        return Light(brightness, (x, y), self.white.kelvin, rich_xy=rich)
 
     @property
     def drifts(self) -> bool:
@@ -108,9 +121,13 @@ def palette_from_stored(scene: dict[str, Any]) -> Palette:
 
 
 # Hue-Lite's colour scenes. Each colour is (x, y, brightness %), inside Hue's
-# gamut C. Each scene mixes a few hues at different brightnesses, so a room's
-# bulbs differ, and drifts at its own pace: the lively ones faster, the calm
-# ones slower. Golden hour, Nebula and Aurora started from colours in Hue's
+# gamut C (the most any Hue bulb shows). A vivid colour a little short of the
+# edge (85-95% of the way from white) has a richer one (`rich`) for Hue
+# bulbs: the same colour at 98% of the way (a test checks it). Soft colours
+# and those already at the edge have none, so Golden hour and Moonlight have
+# none. Other bulbs keep the colours here. Each scene mixes a few hues at different
+# brightnesses, so a room's bulbs differ, and drifts at its own pace: the
+# lively ones faster, the calm ones slower. Golden hour, Nebula and Aurora started from colours in Hue's
 # scene library (Savanna sunset, Golden pond and Amber bloom; Nebula,
 # Tropical twilight and Moonlight; Arctic aurora, Blue planet and Forest
 # adventure), made more vivid.
@@ -126,6 +143,7 @@ PALETTES: dict[str, Palette] = {
         ((0.1650, 0.0700, 25), (0.1850, 0.1500, 35), (0.2450, 0.1050, 30), (0.3500, 0.1650, 40), (0.4500, 0.2150, 45)),
         Light(25, (0.561, 0.4042), 2000),
         drift_minutes=2,
+        rich=((0.1564, 0.0550), None, (0.2418, 0.0945), (0.3537, 0.1487), (0.4649, 0.2026)),
     ),
     # Northern lights: green, teal and cyan, with a violet fringe and a
     # yellow-green flare, shimmering.
@@ -133,6 +151,7 @@ PALETTES: dict[str, Palette] = {
         ((0.1800, 0.6500, 65), (0.1720, 0.4500, 55), (0.1720, 0.3200, 50), (0.2600, 0.1300, 40), (0.3000, 0.5800, 70)),
         Light(50, (0.3812, 0.3794), 4000),
         drift_minutes=2,
+        rich=((0.1722, 0.6688), (0.1667, 0.4545), (0.1632, 0.3194), None, (0.2991, 0.5978)),
     ),
     # Firelight: deep reds glowing low, orange and amber flaring brighter,
     # flickering on every minute.
@@ -140,6 +159,7 @@ PALETTES: dict[str, Palette] = {
         ((0.6800, 0.3150, 25), (0.6500, 0.3050, 30), (0.6300, 0.3500, 45), (0.5900, 0.3800, 75), (0.5500, 0.4050, 60)),
         Light(35, (0.6150, 0.3650), 2000),
         drift_minutes=1,
+        rich=(None, (0.6729, 0.3034), None, None, None),
     ),
     # Woodland: emerald and leaf greens, moss and lime, with golden sunlight
     # coming through.
@@ -147,6 +167,7 @@ PALETTES: dict[str, Palette] = {
         ((0.2000, 0.6200, 35), (0.2600, 0.6100, 50), (0.3200, 0.5500, 40), (0.3800, 0.5300, 60), (0.4600, 0.4600, 70)),
         Light(30, (0.4599, 0.4106), 2700),
         drift_minutes=3,
+        rich=(None, (0.2563, 0.6299), (0.3210, 0.5813), None, (0.4703, 0.4692)),
     ),
     # Night: dim warm and cool whites, a pale moon blue, blush and lavender,
     # slow and calm.

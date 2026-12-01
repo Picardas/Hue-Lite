@@ -20,7 +20,7 @@ Paths are in `custom_components/hue_lite/`, except `tests/` and `docs/`.
 | `routines.py` | The evening routine, wake up, coming and going, Away, and catching up after a restart |
 | `timeline.py` | Presets, colour scenes and the two timelines, as plain functions with no Home Assistant imports |
 | `lights.py` | `Sender`: every light command goes through it, so Hue-Lite knows its own changes and commands don't queue up behind a slow bulb |
-| `targets.py` | Which lights a target means, which are excluded, the area a light is in (`light_area`), and who may control them |
+| `targets.py` | Which lights a target means, which are excluded, the area a light is in (`light_area`), whether a light is a wide-gamut Philips Hue bulb (`wide_gamut`), and who may control them |
 | `dimmers.py` | Hue dimmer presses (ZHA events) |
 | `dashboard.py` | Serves the script; the websocket commands the dashboard uses (the shared settings, and saving, trying and deleting your own scenes) |
 | `services.py`, `services.yaml` | The actions, which check the caller's permissions |
@@ -113,7 +113,11 @@ pip install ruff==0.17.6 && ruff check .   # the version CI uses; rules in pypro
   the Store, under `custom_scenes`, with ids starting `custom_`):
   1. Add it to `PALETTES` in `timeline.py`. Each colour is an xy value
      inside Hue's gamut C (a test checks) and a brightness; mix a few hues
-     at different brightnesses, and give it a pace (`drift_minutes`).
+     at different brightnesses, and give it a pace (`drift_minutes`). A
+     vivid colour 85-95% of the way from white to gamut C's edge can have a
+     richer one in `rich` (98% of the way, on the same line from white),
+     which Hue bulbs get; leave soft colours, and those already past 95%,
+     without. Not tried on real bulbs.
   2. Add it to `COLOUR_SCENES` and `howItWorks` in `hue-lite.js`.
   3. Add it to the options in `services.yaml`, and to the selector and the
      `apply_preset` description in `en.json`.

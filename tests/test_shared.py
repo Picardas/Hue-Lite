@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
-from custom_components.hue_lite import dashboard
+from custom_components.hue_lite import dashboard, engine
 from custom_components.hue_lite.const import DOMAIN, STORAGE_KEY
 from custom_components.hue_lite.engine import HueLite
 from custom_components.hue_lite.shared import MAX_LAYOUTS
@@ -68,12 +68,28 @@ async def test_damaged_shared_settings_are_left_out(
         "key": STORAGE_KEY,
         "data": {
             "layouts": {"living_room": {"order": ["relax", "sleep", 3], "hidden": "nebula"}, "bad": 1},
-            "dimmers": {"dimmer": {"lights": ["light.bedroom", 2], "scenes": "no"}, "empty": {}, "bad": []},
+            "dimmers": {
+                "dimmer": {"lights": ["light.bedroom", 2], "scenes": "no"},
+                "empty": {},
+                "bad": [],
+                # A dimmer has to step through some scene.
+                "none_shown": {"scenes": {"order": ["relax"], "hidden": ["relax"]}},
+            },
         },
     }
     hue_lite = await set_up(hass, entry)
     assert hue_lite.layouts == {"living_room": {"order": ["relax"], "hidden": []}}
     assert hue_lite.dimmer_settings == {"dimmer": {"lights": ["light.bedroom"]}}
+
+
+async def test_a_damaged_file_cant_hold_endless_dimmers(
+    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(engine, "MAX_DIMMERS", 2)
+    dimmers = {f"dimmer_{n}": {"lights": ["light.bedroom"]} for n in range(5)}
+    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": {"dimmers": dimmers}}
+    hue_lite = await set_up(hass, entry)
+    assert list(hue_lite.dimmer_settings) == ["dimmer_0", "dimmer_1"]
 
 
 async def test_whole_homes_scenes_move_to_their_own_key(

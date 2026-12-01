@@ -112,6 +112,33 @@ def test_colour_scenes_are_colours_hue_bulbs_show() -> None:
             assert check_point_in_lamps_reach((x, y), HUE_GAMUT) and 1 <= brightness <= 100, (scene, x, y)
 
 
+def test_richer_colours_are_the_same_colours_further_from_white() -> None:
+    """A colour scene's richer colours (for Hue bulbs) are each in gamut C,
+    for a colour of the scene, the same hue (on the same line from white) and
+    more vivid, and the colours with none are left as they are."""
+    white = (0.3127, 0.3290)
+    richer = 0
+    for scene, palette in PALETTES.items():
+        assert palette.rich == () or len(palette.rich) == len(palette.colours), scene
+        for index, rich in enumerate(palette.rich):
+            if rich is None:
+                continue
+            richer += 1
+            x, y, _ = palette.colours[index]
+            assert check_point_in_lamps_reach(rich, HUE_GAMUT), (scene, index)
+            # On the same line from white (the cross product of the two
+            # offsets is nearly nothing), further along it.
+            usual, more = (x - white[0], y - white[1]), (rich[0] - white[0], rich[1] - white[1])
+            assert abs(usual[0] * more[1] - usual[1] * more[0]) < 0.002, (scene, index)
+            assert usual[0] * more[0] + usual[1] * more[1] > usual[0] ** 2 + usual[1] ** 2, (scene, index)
+            # Not a different colour: the move is small.
+            assert max(abs(rich[0] - x), abs(rich[1] - y)) < 0.04, (scene, index)
+            assert palette.colour(index).rich_xy == rich
+    assert richer
+    # Moonlight's pastels, and your own scenes, have none.
+    assert PALETTES["moonlight"].rich == () and PALETTES["moonlight"].colour(0).rich_xy is None
+
+
 def test_noticeable() -> None:
     relax = PRESETS["relax"]
     assert not noticeable(relax, relax)

@@ -138,11 +138,25 @@ def add_light(
     return entry.entity_id
 
 
-def add_device(hass: HomeAssistant, name: str, model: str = "", area: str | None = None, labels: set[str] = frozenset()) -> dr.DeviceEntry:
+def add_device(
+    hass: HomeAssistant,
+    name: str,
+    model: str = "",
+    area: str | None = None,
+    labels: set[str] = frozenset(),
+    manufacturer: str = "",
+    model_id: str = "",
+) -> dr.DeviceEntry:
     other = MockConfigEntry(domain="zha")
     other.add_to_hass(hass)
     devices = dr.async_get(hass)
-    device = devices.async_get_or_create(config_entry_id=other.entry_id, identifiers={("zha", name)}, model=model)
+    device = devices.async_get_or_create(
+        config_entry_id=other.entry_id,
+        identifiers={("zha", name)},
+        model=model,
+        manufacturer=manufacturer or None,
+        model_id=model_id or None,
+    )
     return devices.async_update_device(device.id, area_id=area, labels=set(labels))
 
 

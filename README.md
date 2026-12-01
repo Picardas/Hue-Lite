@@ -211,6 +211,10 @@ on the Hue-Lite device page instead.
     own brightness, and drift to the next at the scene's pace. White bulbs
     get a matching white.
   - Your own dynamic scenes work the same way, at their own speed.
+  - Philips Hue colour bulbs get slightly more vivid versions of most of
+    Nebula's and Aurora's colours and some of Ember's and Forest's: the same
+    colours, nearer the edge of what Hue's bulbs can show. Other bulbs get
+    the colours above. Your own scenes are the same on every bulb.
 - **Natural light** follows the sun:
   1. Energize from dawn.
   2. Cool bright by midday.

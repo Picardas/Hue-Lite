@@ -30,6 +30,7 @@ MAX_CUSTOM = 50
 # The most rooms and lights whose scenes are kept, so the shared settings
 # can't grow without end.
 MAX_LAYOUTS = 500
+MAX_DIMMERS = 100
 
 # The built-in tiles' usual order, as the dashboard shows them (sceneTiles).
 DEFAULT_ORDER = [*PRESETS, NATURAL, *PALETTES]
@@ -107,11 +108,12 @@ def _showing(setup: dict[str, list[str]], scene_id: str) -> dict[str, list[str]]
 
 def stored_dimmer(value: dict[str, Any], tiles: frozenset[str] | set[str]) -> dict[str, Any]:
     """A stored dimmer's settings: the lights it controls and its scenes,
-    whichever are set."""
+    whichever are set (scenes with none shown aren't: it has to step through
+    one)."""
     found: dict[str, Any] = {}
     if isinstance(lights := value.get("lights"), list) and (lights := [x for x in lights if isinstance(x, str)]):
         found["lights"] = lights
-    if setup := scene_set(value.get("scenes"), tiles):
+    if (setup := scene_set(value.get("scenes"), tiles)) and set(setup["order"]) - set(setup["hidden"]):
         found["scenes"] = setup
     return found
 

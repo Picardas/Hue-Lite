@@ -310,12 +310,17 @@ COLOURS = {
 }
 
 
-def _colours(msg: dict[str, Any]) -> dict[str, list]:
+def _colours(msg: dict[str, Any], before: list[list[float]] | None = None) -> dict[str, list]:
     """The editor's colours as stored: each as [x, y, brightness] inside Hue's
     gamut, and `white` as [brightness, kelvin] (by default the first colour's
-    nearest white, at the colours' average brightness)."""
+    nearest white, at the colours' average brightness). Changing a scene
+    (`before`: its stored colours), a colour the editor sends back as it was
+    sent keeps its exact colour, so saving doesn't shift colours a little
+    each time (RGB is only approximately the same colour)."""
+    known = {tuple(rgb_color((x, y))): (x, y) for x, y, _ in before or ()}
     colours = [
-        [*(round(v, 4) for v in color_util.color_RGB_to_xy(*c["rgb"], HUE_GAMUT)), c["brightness"]] for c in msg["colours"]
+        [*(known.get(tuple(c["rgb"])) or (round(v, 4) for v in color_util.color_RGB_to_xy(*c["rgb"], HUE_GAMUT))), c["brightness"]]
+        for c in msg["colours"]
     ]
     white = msg.get("white") or {
         "brightness": round(sum(c["brightness"] for c in msg["colours"]) / len(colours)),
@@ -400,7 +405,8 @@ def websocket_save_scene(hass: HomeAssistant, connection: websocket_api.ActiveCo
     if scene_id is None and len(hue_lite.custom) >= MAX_CUSTOM:
         connection.send_error(msg["id"], ERR_TOO_MANY, "Too many scenes of your own")
         return
-    scene = custom_scene({"name": msg["name"], "icon": msg["icon"], **_colours(msg), "drift_minutes": msg["drift_minutes"]})
+    before = hue_lite.custom[scene_id]["colours"] if scene_id is not None else None
+    scene = custom_scene({"name": msg["name"], "icon": msg["icon"], **_colours(msg, before), "drift_minutes": msg["drift_minutes"]})
     if scene is None:
         connection.send_error(msg["id"], ERR_INVALID, "That isn't a scene")
         return

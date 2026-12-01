@@ -43,6 +43,35 @@ def light_area(hass: HomeAssistant, entry: er.RegistryEntry, device: dr.AnyDevic
     return entry.area_id or (dr.async_get_effective_area_id(hass, device) if device else None)
 
 
+# Hue bulbs that show less than gamut C (Hue's widest): gamut A and B, the
+# older ones, by their model ids.
+NARROW_GAMUT_MODELS = (
+    "LCT001", "LCT002", "LCT003", "LCT007", "LLM001",  # gamut B
+    "LST001", "LLC005", "LLC006", "LLC007", "LLC010", "LLC011", "LLC012", "LLC013", "LLC014",  # gamut A
+)  # fmt: skip
+
+
+def wide_gamut(hass: HomeAssistant, entity_id: str) -> bool:
+    """Whether a light is a Philips Hue colour bulb that shows Hue's widest
+    colours (gamut C): its manufacturer is Philips or Signify and it isn't
+    one of the older models that show less. A light of any other make, or
+    with no device, isn't: it's sent the usual colours. A child device (one
+    part of a product, like a segment of a light strip) has no manufacturer
+    or model of its own, so it's its parent's."""
+    state = hass.states.get(entity_id)
+    if state is None or "xy" not in (state.attributes.get("supported_color_modes") or ()):
+        return False
+    entry = er.async_get(hass).async_get(entity_id)
+    devices = dr.async_get(hass)
+    device = devices.async_get(entry.device_id) if entry and entry.device_id else None
+    # A child device has no manufacturer or model: its parent's count.
+    if isinstance(device, dr.ChildDeviceEntry):
+        device = devices.async_get(device.parent_device_id)
+    if not isinstance(device, dr.DeviceEntry) or not (device.manufacturer or "").casefold().startswith(("philips", "signify")):
+        return False
+    return not any((model or "").upper().startswith(NARROW_GAMUT_MODELS) for model in (device.model_id, device.model))
+
+
 def _takes_part(hass: HomeAssistant, entity_id: str, exclude_label: str) -> bool:
     if excluded(hass, entity_id, exclude_label):
         return False

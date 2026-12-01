@@ -81,6 +81,7 @@ from .routines import Routines
 from .shared import (
     CUSTOM_PREFIX,
     MAX_CUSTOM,
+    MAX_DIMMERS,
     MAX_LAYOUTS,
     TILE_SCENES,
     SharedSettings,
@@ -241,11 +242,16 @@ def _stored(data: Any) -> dict[str, Any]:
                 MAX_LAYOUTS,
             )
         ),
-        "dimmers": {
-            device: found
-            for device, value in dimmer_settings.items()
-            if isinstance(value, dict) and (found := _stored_dimmer(value, tiles))
-        },
+        "dimmers": dict(
+            itertools.islice(
+                (
+                    (device, found)
+                    for device, value in dimmer_settings.items()
+                    if isinstance(value, dict) and (found := _stored_dimmer(value, tiles))
+                ),
+                MAX_DIMMERS,
+            )
+        ),
     }
 
 
@@ -627,6 +633,9 @@ class HueLite(SharedSettings):
             changed = True
             self.dimmed.pop(light, None)
             self._easing.pop(light, None)
+            # Changed meanwhile, it's no longer as it was before colours were
+            # tried on it.
+            self._previewed.pop(light, None)
             if scene:
                 self.scenes[light] = scene
             else:
@@ -891,11 +900,13 @@ class HueLite(SharedSettings):
         if now > self._preview_until:
             self._previewed = {}
         self._preview_until = now + PREVIEW_FOR
-        for light in lights:
-            if light not in self._previewed:
-                state = self.hass.states.get(light)
-                self._previewed[light] = (self.scenes.get(light, ""), light in self.auto, self.dimmed.get(light), state)
+        was = {
+            light: (self.scenes.get(light, ""), light in self.auto, self.dimmed.get(light), self.hass.states.get(light))
+            for light in lights
+            if light not in self._previewed
+        }
         self.set_scene(lights, "", leave_auto=True)
+        self._previewed.update(was)
         await self._spread(palette, lights, sorted(light for light in lights if self.sender.has_colour(light)), 0, 0.4, parent)
 
     async def async_end_preview(self, lights: list[str], restore: bool, parent: Context | None = None) -> None:
@@ -920,6 +931,8 @@ class HueLite(SharedSettings):
                 self.auto.add(light)
         self._changed()
         off = [light for light, (*_, state) in back.items() if state is None or state.state != STATE_ON]
+        # Lights put back off, in a scene, wait to be sent it when next switched on.
+        self._stale.update(light for light in off if light in self.scenes)
         groups = self._wanted([light for light in back if light not in off])
         in_scene = {light for group in groups.values() for light in group}
         own = [light for light in back if light not in off and light not in in_scene]

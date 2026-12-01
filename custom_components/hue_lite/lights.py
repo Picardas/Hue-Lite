@@ -15,7 +15,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.color import color_hs_to_RGB, color_temperature_to_hs, color_xy_to_RGB
 
-from .targets import LIGHT
+from .targets import LIGHT, wide_gamut
 from .timeline import Light
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,15 +77,20 @@ class Sender:
     async def send(self, lights: list[str], light: Light, transition: float, parent: Context | None = None) -> None:
         """Turn lights on at `light`: its xy colour on bulbs with colour, its
         colour temperature on the rest, and on any bulb with colour
-        temperatures when it's a white."""
+        temperatures when it's a white. A light with a richer colour (a
+        colour scene's) sends it to Philips Hue colour bulbs, which show more
+        than the others."""
         colour = [
             entity_id
             for entity_id in lights
             if self.has_colour(entity_id) and not (light.as_temperature and "color_temp" in (self._modes(entity_id) or ()))
         ]
         white = [entity_id for entity_id in lights if entity_id not in colour]
+        rich = [entity_id for entity_id in colour if light.rich_xy and wide_gamut(self.hass, entity_id)]
+        colour = [entity_id for entity_id in colour if entity_id not in rich]
         await asyncio.gather(
             *([self.call("turn_on", colour, parent=parent, **light.colour_data(), transition=transition)] if colour else []),
+            *([self.call("turn_on", rich, parent=parent, **light.colour_data(rich=True), transition=transition)] if rich else []),
             *([self.call("turn_on", white, parent=parent, **light.white_data(), transition=transition)] if white else []),
         )
 

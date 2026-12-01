@@ -205,6 +205,73 @@ async def test_cancelling_after_trying_colours_puts_the_lights_back(hass: HomeAs
     assert hue_lite.scenes == {}
 
 
+async def test_changing_a_scene_keeps_its_colours(hass: HomeAssistant, hue_lite: HueLite) -> None:
+    """The editor shows a scene's colours as RGB, which is only roughly the
+    colour a bulb is sent. Saving without touching a colour (renaming the
+    scene, say) mustn't move it, however many times it's saved."""
+    pure = {"name": "Pure", "icon": "mdi:waves", "drift_minutes": 5}
+
+    def save(**scene: Any) -> Mock:
+        return ws(hass, dashboard.websocket_save_scene, {"type": f"{DOMAIN}/save_scene", **pure, **scene})
+
+    # One of your scenes has a pure red (at Hue's red corner) and a blue.
+    scene_id = save(colours=[{"rgb": [255, 0, 0], "brightness": 60}, {"rgb": [0, 0, 255], "brightness": 40}]).send_result.call_args.args[1]["id"]
+    colours = [c[:2] for c in hue_lite.custom[scene_id]["colours"]]
+
+    # Renamed, as often as you like: its colours are exactly the same.
+    for name in ("Pure 2", "Pure 3", "Pure 4"):
+        shown = hue_lite.shared()["custom"][scene_id]["rgb_colors"]
+        save(scene=scene_id, name=name, colours=[{"rgb": rgb, "brightness": b} for rgb, b in zip(shown, (60, 40), strict=True)])
+        assert [c[:2] for c in hue_lite.custom[scene_id]["colours"]] == colours
+
+    # A colour you do change is the colour you picked.
+    save(scene=scene_id, name="Pure", colours=[{"rgb": [0, 255, 0], "brightness": 60}])
+    assert [c[:2] for c in hue_lite.custom[scene_id]["colours"]] != colours[:1]
+
+
+async def test_cancelling_remembers_how_lights_were_before_this_try(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """Colours were tried on the living room and the editor was left without
+    cancelling (the tab closed). The living room is put in Energize, and the
+    editor tried and cancelled again: it goes back to Energize, not to what it
+    was before the first try."""
+    lights = ["light.living_room"]
+    trying = {"type": f"{DOMAIN}/preview_scene", "lights": lights, "colours": [{"rgb": [255, 0, 0], "brightness": 80}]}
+    await action(hass, "apply_preset", {"entity_id": lights, "preset": "relax"})
+    hass.states.async_set("light.living_room", "on", context=ours(hue_lite))
+    ws(hass, dashboard.websocket_preview_scene, trying)
+    await settle(hass)
+    assert hue_lite.scenes == {}
+
+    await action(hass, "apply_preset", {"entity_id": lights, "preset": "energize"})
+    ws(hass, dashboard.websocket_preview_scene, trying)
+    await settle(hass)
+    ws(hass, dashboard.websocket_end_preview, {"type": f"{DOMAIN}/end_preview", "lights": lights, "restore": True})
+    await settle(hass)
+    assert hue_lite.scenes == {"light.living_room": "energize"}
+
+
+async def test_cancelling_puts_a_light_that_was_off_back_in_its_scene(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """The bedroom is off, in Relax. Trying colours switches it on; cancelling
+    switches it off again, and when it's next switched on it gets Relax, not
+    the colours that were tried."""
+    lights = ["light.bedroom"]
+    await action(hass, "apply_preset", {"entity_id": lights, "preset": "relax"})
+    ws(hass, dashboard.websocket_preview_scene, {"type": f"{DOMAIN}/preview_scene", "lights": lights, "colours": [{"rgb": [255, 0, 0], "brightness": 80}]})
+    await settle(hass)
+    hass.states.async_set("light.bedroom", "on", context=ours(hue_lite))
+
+    ws(hass, dashboard.websocket_end_preview, {"type": f"{DOMAIN}/end_preview", "lights": lights, "restore": True})
+    await settle(hass)
+    hass.states.async_set("light.bedroom", "off", context=ours(hue_lite))
+    assert hue_lite.scenes == {"light.bedroom": "relax"}
+
+    # Someone switches it on: it gets Relax.
+    home.turn_on.clear()
+    hass.states.async_set("light.bedroom", "on")
+    await settle(hass)
+    assert [c.data["brightness_pct"] for c in home.turn_on] == [56]
+
+
 async def test_damaged_scenes_are_left_out(hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]) -> None:
     stored(
         hass_storage,
