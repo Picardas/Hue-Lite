@@ -1,0 +1,194 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hue-Lite",
+        "description": "Hue-style scenes, a Natural light scene that follows the sun, and wake-up, evening and coming-home routines for your lights.\n\nLights take part through labels: Evening, Wake up, Nightlight, Coming home, First one home and Exclude from lighting. Hue-Lite uses the ones you already have and creates the rest.",
+        "data": {
+          "presence": "Home zone",
+          "dimmers": "Dimmers & switches",
+          "dashboard": "Lights dashboard"
+        },
+        "data_description": {
+          "presence": "The zone whose number of people decides coming home, leaving home and whether the evening routine starts.",
+          "dimmers": "Let Hue Dimmer Switches (RWL02x), Hue Tap Dial Switches (RDM002) and SONOFF ZBMINIR2 wall switches (in detached relay mode) paired with ZHA control the lights in their area, or the ones chosen for them on the dashboard's Dimmers card.",
+          "dashboard": "Add Hue-Lite's Lights dashboard to the sidebar the next time an admin opens Home Assistant (once: if you delete it, it stays deleted)."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Hue-Lite is already set up."
+    },
+    "create_entry": {
+      "default": "Give your lights an area and the labels of the routines they should join. Reload the browser: Hue-Lite then adds its Lights dashboard to the sidebar (unless you turned that off)."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hue-Lite options",
+        "description": "Which label puts a light into each routine. A label counts on the light, its device or its area. Lights without a routine label still take part in scenes from the dashboard, and in their area's dimmer.",
+        "data": {
+          "label_evening": "Evening routine",
+          "label_wake_up": "Wake up",
+          "label_nightlight": "Nightlight",
+          "label_coming_home": "Coming home",
+          "label_first_home": "First one home",
+          "label_exclude": "Excluded",
+          "presence": "Home zone",
+          "dimmers": "Dimmers & switches",
+          "dashboard": "Lights dashboard"
+        },
+        "data_description": {
+          "label_evening": "Lights the evening routine takes: on before sunset, through the scenes, off at bedtime.",
+          "label_wake_up": "Lights that fade up at the wake-up time.",
+          "label_nightlight": "Lights that get Nightlight instead of Rest overnight (Natural light) and before bed (evening routine).",
+          "label_coming_home": "Lights that come on whenever someone gets home: in the evening routine if it takes them and it's the evening, otherwise in Natural light.",
+          "label_first_home": "Like Coming home, but only when the first person gets home (the house was empty), not for everyone after: a bedroom, say.",
+          "label_exclude": "Lights left out of everything (the dashboard, scenes, routines and dimmers) when they, their device or their area has this label. Hidden lights are left out too.",
+          "presence": "The zone whose number of people decides coming home, leaving home and whether the evening routine starts.",
+          "dimmers": "Let Hue Dimmer Switches (RWL02x), Hue Tap Dial Switches (RDM002) and SONOFF ZBMINIR2 wall switches (in detached relay mode) paired with ZHA control the lights in their area, or the ones chosen for them on the dashboard's Dimmers card.",
+          "dashboard": "Add Hue-Lite's Lights dashboard to the sidebar the next time an admin opens Home Assistant. Once added, deleting it keeps it deleted; turn this off and on again to add it again."
+        }
+      }
+    }
+  },
+  "entity": {
+    "number": {
+      "wake_up_fade_minutes": { "name": "Wake-up fade-in" },
+      "wake_up_off_after_minutes": { "name": "Wake-up lights off after" },
+      "bedtime_fade_minutes": { "name": "Bedtime fade-out" },
+      "evening_start_before_sunset": { "name": "Evening start before sunset" },
+      "evening_brighten_minutes": { "name": "Evening brighten over" },
+      "evening_wind_down_minutes": { "name": "Evening wind down" },
+      "evening_nightlight_minutes": { "name": "Evening nightlight before bed" }
+    },
+    "sensor": {
+      "natural_light": {
+        "name": "Natural light",
+        "state": {
+          "night": "Night",
+          "sunrise": "Sunrise",
+          "morning": "Morning",
+          "day": "Day",
+          "sunset": "Sunset",
+          "evening": "Evening"
+        },
+        "state_attributes": {
+          "brightness_pct": { "name": "Brightness" },
+          "xy_color": { "name": "Colour (xy)" },
+          "rgb_color": { "name": "Colour (RGB)" },
+          "color_temp_kelvin": { "name": "Colour temperature (white bulbs)" },
+          "lights": { "name": "Lights in the scene" }
+        }
+      },
+      "evening_routine": {
+        "name": "Evening routine",
+        "state": {
+          "day": "Day",
+          "evening": "Evening",
+          "wind_down": "Wind down",
+          "nightlight": "Nightlight",
+          "night": "Night"
+        },
+        "state_attributes": {
+          "brightness_pct": { "name": "Brightness" },
+          "xy_color": { "name": "Colour (xy)" },
+          "rgb_color": { "name": "Colour (RGB)" },
+          "color_temp_kelvin": { "name": "Colour temperature (white bulbs)" },
+          "lights": { "name": "Lights in the routine" },
+          "start": { "name": "Starts" },
+          "bedtime": { "name": "Bedtime" },
+          "summary": { "name": "Summary" }
+        }
+      },
+      "light_scenes": {
+        "name": "Light scenes",
+        "state_attributes": {
+          "scenes": { "name": "Scenes" },
+          "auto": { "name": "On Auto" },
+          "custom_scenes": { "name": "Your scenes" }
+        }
+      }
+    },
+    "switch": {
+      "evening_weeknights": { "name": "Evening routine Sun–Thu nights" },
+      "evening_weekends": { "name": "Evening routine Fri & Sat nights" },
+      "coming_home_enabled": { "name": "Coming home" },
+      "coming_home_only_dark": { "name": "Coming home only after dark" },
+      "leaving_home_enabled": { "name": "Lights off when everyone leaves" },
+      "mimic_presence": { "name": "Mimic presence" },
+      "wake_up_weekdays": { "name": "Wake up on weekdays" },
+      "wake_up_weekends": { "name": "Wake up on weekends" },
+      "wake_up_auto_off": { "name": "Wake-up lights turn off" }
+    },
+    "time": {
+      "wake_up_weekday": { "name": "Wake up Mon–Fri" },
+      "wake_up_weekend": { "name": "Wake up Sat & Sun" },
+      "bedtime_weeknight": { "name": "Bedtime Sun–Thu nights" },
+      "bedtime_weekend": { "name": "Bedtime Fri & Sat nights" }
+    }
+  },
+  "selector": {
+    "preset": {
+      "options": {
+        "energize": "Energize",
+        "cool_bright": "Cool bright",
+        "read": "Read",
+        "relax": "Relax",
+        "rest": "Rest",
+        "nightlight": "Nightlight",
+        "golden_hour": "Golden hour",
+        "nebula": "Nebula",
+        "aurora": "Aurora",
+        "ember": "Ember",
+        "forest": "Forest",
+        "moonlight": "Moonlight"
+      }
+    }
+  },
+  "services": {
+    "apply_preset": {
+      "name": "Apply preset",
+      "description": "Sets lights to a Hue-style preset, a colour scene (Golden hour, Nebula, Aurora, Ember, Forest, Moonlight: their colours are spread across the colour bulbs and drift slowly) or one of your own scenes, taking them out of the Natural light scene, the evening routine and Auto. With no target, every light.",
+      "fields": {
+        "preset": { "name": "Preset", "description": "The preset or colour scene to apply, or the name or id of one of your own scenes (listed on the Light scenes sensor)." }
+      }
+    },
+    "natural_light": {
+      "name": "Natural light",
+      "description": "Puts lights into the Natural light scene (taking them off Auto): they turn on and follow the sun until another scene is picked or they're changed by hand. With no target, every light.",
+      "fields": {
+        "follow": { "name": "Follow natural light", "description": "Turn off to take the lights out of the scene instead." }
+      }
+    },
+    "next_scene": {
+      "name": "Next scene",
+      "description": "Moves lights to the next scene, like pressing a Hue dimmer's On button again: Natural light, Energize, Cool bright, Read, Relax, Rest, Nightlight, and round. Lights that are off come on in Natural light."
+    },
+    "set_brightness": {
+      "name": "Set brightness",
+      "description": "Dims or brightens lights, keeping them in their scene at that level: Natural light keeps following the sun and a colour scene keeps drifting, until a scene is picked again. Lights in a scene that are off come on in it, and a light in its wake-up stops brightening. With no target, every light.",
+      "fields": {
+        "brightness_pct": { "name": "Brightness", "description": "The brightness, in %." }
+      }
+    },
+    "set_auto": {
+      "name": "Set Auto",
+      "description": "Puts lights on Auto, or takes them off it. On Auto, a light leaves its scene and straight away does what the routines ask (wake up, the evening routine) whether or not it has their labels, on with whichever is running and off if neither is, until it's switched on or off by hand, changed or a scene is picked for it. Off Auto, it leaves the routine holding it now; labelled lights are taken again next time. With no target, every light.",
+      "fields": {
+        "auto": { "name": "Auto", "description": "On to follow the routines, off to leave them." }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": { "message": "Hue-Lite isn't set up." },
+    "unknown_scene": { "message": "There's no scene called {scene}." }
+  },
+  "issues": {
+    "missing_label": {
+      "title": "Hue-Lite's {role} label was deleted",
+      "description": "Hue-Lite chooses its {role} lights by a label that no longer exists, so {role} has no lights. Open **Settings → Devices & services → Hue-Lite → Configure** and pick a label for it."
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "domain": "hue_lite",
+  "name": "Hue-Lite",
+  "codeowners": ["@Picardas"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http"],
+  "documentation": "https://github.com/Picardas/Hue-Lite",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/Picardas/Hue-Lite/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}
