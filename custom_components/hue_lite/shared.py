@@ -49,10 +49,13 @@ def renamed(scene: Any) -> Any:
     return RENAMED.get(scene, scene) if isinstance(scene, str) else scene
 
 
-def scene_set(value: Any, tiles: frozenset[str] | set[str] = TILE_SCENES) -> dict[str, list[str]] | None:
-    """A set of scenes ({order, hidden}), stored or sent by a dashboard, or
-    None if it isn't one; renamed scenes get their new ids, and scenes not
-    among `tiles`, or there already, are left out."""
+def scene_set(
+    value: Any, tiles: frozenset[str] | set[str] = TILE_SCENES, *, more: bool = True
+) -> dict[str, list[str]] | None:
+    """A set of scenes ({order, hidden}, with optional `more` behind More),
+    stored or sent by a dashboard, or None if it isn't one; renamed scenes
+    get their new ids, and scenes not among `tiles`, or there already, are
+    left out."""
     if not isinstance(value, dict):
         return None
 
@@ -60,7 +63,15 @@ def scene_set(value: Any, tiles: frozenset[str] | set[str] = TILE_SCENES) -> dic
         found = value.get(key)
         return list(dict.fromkeys(s for s in map(renamed, found) if s in tiles)) if isinstance(found, list) else []
 
-    return {"order": ids("order"), "hidden": ids("hidden")}
+    order, hidden = ids("order"), ids("hidden")
+    if not more or not isinstance(value.get("more"), list):
+        return {"order": order, "hidden": hidden}
+    behind = ids("more")
+    return {
+        "order": [*(s for s in order if s not in behind), *behind],
+        "hidden": hidden,
+        "more": behind,
+    }
 
 
 def custom_scene(value: Any) -> dict[str, Any] | None:
@@ -100,10 +111,13 @@ def custom_scene(value: Any) -> dict[str, Any] | None:
 
 def _showing(setup: dict[str, list[str]], scene_id: str) -> dict[str, list[str]]:
     """A set of scenes ({order, hidden}) with `scene_id` shown, at the end."""
-    return {
+    shown = {
         "order": [*(s for s in setup["order"] if s != scene_id), scene_id],
         "hidden": [s for s in setup["hidden"] if s != scene_id],
     }
+    if "more" in setup:
+        shown["more"] = [*(s for s in setup["more"] if s != scene_id), *([scene_id] if setup["more"] else [])]
+    return shown
 
 
 def stored_dimmer(value: dict[str, Any], tiles: frozenset[str] | set[str]) -> dict[str, Any]:
@@ -113,7 +127,7 @@ def stored_dimmer(value: dict[str, Any], tiles: frozenset[str] | set[str]) -> di
     found: dict[str, Any] = {}
     if isinstance(lights := value.get("lights"), list) and (lights := [x for x in lights if isinstance(x, str)]):
         found["lights"] = lights
-    if (setup := scene_set(value.get("scenes"), tiles)) and set(setup["order"]) - set(setup["hidden"]):
+    if (setup := scene_set(value.get("scenes"), tiles, more=False)) and set(setup["order"]) - set(setup["hidden"]):
         found["scenes"] = setup
     return found
 
@@ -183,8 +197,9 @@ class SharedSettings:
         self._custom_changed()
         self.set_scene(self.in_scene(scene_id), "")
         for setup in [*self.layouts.values(), *(s["scenes"] for s in self.dimmer_settings.values() if "scenes" in s)]:
-            for key in ("order", "hidden"):
-                setup[key] = [s for s in setup[key] if s != scene_id]
+            for key in ("order", "hidden", "more"):
+                if key in setup:
+                    setup[key] = [s for s in setup[key] if s != scene_id]
         self._shared_changed()
 
     @callback

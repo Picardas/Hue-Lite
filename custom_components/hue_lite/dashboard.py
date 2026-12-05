@@ -211,13 +211,16 @@ def websocket_claim_dashboard(
 # Scene ids: the built-in ones or your own (checked when the command's
 # handled: see _known).
 SCENE_IDS = vol.All(cv.ensure_list, [vol.All(str, vol.Length(1, 64))], vol.Length(max=len(TILE_SCENES) + MAX_CUSTOM))
-SCENE_SET = vol.Any(None, {vol.Required("order"): SCENE_IDS, vol.Required("hidden"): SCENE_IDS})
+SCENE_SET = vol.Any(
+    None,
+    {vol.Required("order"): SCENE_IDS, vol.Required("hidden"): SCENE_IDS, vol.Optional("more"): SCENE_IDS},
+)
 
 
 def _known(hue_lite: HueLite, scenes: dict[str, list[str]] | None) -> bool:
-    """Whether a set of scenes ({order, hidden}) names only scenes there are."""
+    """Whether a set of scenes ({order, hidden, more}) names only scenes there are."""
     tiles = hue_lite.tile_scenes()
-    return scenes is None or all(s in tiles for s in (*scenes["order"], *scenes["hidden"]))
+    return scenes is None or all(s in tiles for s in (*scenes["order"], *scenes["hidden"], *scenes.get("more", ())))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
@@ -283,7 +286,7 @@ def websocket_set_dimmer(hass: HomeAssistant, connection: websocket_api.ActiveCo
         lights = [light for light in lights if light.startswith(f"{LIGHT}.")]
     changes = {key: msg[key] for key in ("lights", "scenes") if key in msg}
     if changes.get("scenes"):
-        changes["scenes"] = scenes = scene_set(changes["scenes"], hue_lite.tile_scenes())
+        changes["scenes"] = scenes = scene_set(changes["scenes"], hue_lite.tile_scenes(), more=False)
         if not set(scenes["order"]) - set(scenes["hidden"]):
             connection.send_error(msg["id"], ERR_NO_SCENES, "A dimmer needs at least one scene to step through")
             return

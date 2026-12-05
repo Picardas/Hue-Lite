@@ -347,3 +347,84 @@ async def test_a_dimmer_keeps_at_least_one_scene(hass: HomeAssistant, home: Home
     hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "on_short_release"})
     await settle(hass)
     assert hue_lite.scenes["light.living_room"] == every[0]
+
+
+async def test_scenes_behind_more_are_kept_and_checked(
+    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hue_lite: HueLite
+) -> None:
+    """A room can choose which scenes sit behind More (including none), in
+    order at the end, kept across a reload; unknown scenes in `more` are
+    refused, and dimmers don't keep `more`."""
+    dimmer = add_device(hass, "dimmer", model="RWL021", area="living_room")
+
+    def set_room(scenes: dict[str, Any]) -> Mock:
+        return ws(hass, dashboard.websocket_set_scenes, {"type": f"{DOMAIN}/set_scenes", "key": "living_room", "scenes": scenes})
+
+    # Scenes in `more` move to the end of `order` (and duplicates are dropped).
+    set_room({"order": ["ember", "relax", "natural"], "hidden": [], "more": ["ember", "ember"]}).send_result.assert_called_once()
+    expected = {"order": ["relax", "natural", "ember"], "hidden": [], "more": ["ember"]}
+    assert hue_lite.layouts["living_room"] == expected
+
+    # Kept across a restart.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.layouts["living_room"] == expected
+
+    # All scenes can be moved in front of More (`more: []`).
+    set_room({"order": ["relax", "natural"], "hidden": [], "more": []}).send_result.assert_called_once()
+    assert entry.runtime_data.layouts["living_room"] == {"order": ["relax", "natural"], "hidden": [], "more": []}
+
+    # Unknown scenes in `more` are refused; dimmers drop `more`.
+    assert set_room({"order": ["relax"], "hidden": [], "more": ["sleep"]}).send_error.call_args.args[1] == "unknown_scene"
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": dimmer.id, "scenes": {"order": ["relax", "ember"], "hidden": [], "more": ["ember"]}},
+    ).send_result.assert_called_once()
+    assert entry.runtime_data.dimmer_settings[dimmer.id]["scenes"] == {"order": ["relax", "ember"], "hidden": []}
+
+
+async def test_damaged_more_in_stored_layouts_is_left_out(
+    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
+) -> None:
+    hass_storage[STORAGE_KEY] = {
+        "version": 1,
+        "key": STORAGE_KEY,
+        "data": {
+            "layouts": {
+                "living_room": {"order": ["aurora", "relax", "sleep"], "hidden": [], "more": ["aurora", "sleep", 3, "moonlit"]},
+                "bedroom": {"order": ["relax"], "hidden": [], "more": "aurora"},
+            }
+        },
+    }
+    hue_lite = await set_up(hass, entry)
+    assert hue_lite.layouts == {
+        "living_room": {"order": ["relax", "aurora", "moonlight"], "hidden": [], "more": ["aurora", "moonlight"]},
+        "bedroom": {"order": ["relax"], "hidden": []},
+    }
+
+
+async def test_custom_scene_keeps_a_rooms_more_up_to_date(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """A new custom scene joins `more` at the end when a room has scenes behind
+    More, stays in front when `more` is empty, and is removed from `more`
+    when deleted."""
+    hue_lite.set_layout("living_room", {"order": ["relax", "ember"], "hidden": [], "more": ["ember"]})
+    hue_lite.set_layout("bedroom", {"order": ["relax", "ember"], "hidden": [], "more": []})
+
+    sea = ws(
+        hass,
+        dashboard.websocket_save_scene,
+        {
+            "type": f"{DOMAIN}/save_scene",
+            "name": "Sea",
+            "icon": "",
+            "colours": [{"rgb": [0, 0, 255], "brightness": 20}],
+            "show": {"layouts": ["living_room", "bedroom"]},
+        },
+    ).send_result.call_args.args[1]["id"]
+    assert hue_lite.layouts["living_room"] == {"order": ["relax", "ember", sea], "hidden": [], "more": ["ember", sea]}
+    assert hue_lite.layouts["bedroom"] == {"order": ["relax", "ember", sea], "hidden": [], "more": []}
+
+    ws(hass, dashboard.websocket_delete_scene, {"type": f"{DOMAIN}/delete_scene", "scene": sea}).send_result.assert_called_once()
+    assert hue_lite.layouts["living_room"] == {"order": ["relax", "ember"], "hidden": [], "more": ["ember"]}
+    assert hue_lite.layouts["bedroom"] == {"order": ["relax", "ember"], "hidden": [], "more": []}

@@ -256,7 +256,11 @@
           };
           for (const key of msg.show?.layouts || []) {
             const s = data.layouts[key] || { order: DEFAULT_ORDER, hidden: [] };
-            data.layouts[key] = { order: [...s.order, id], hidden: s.hidden };
+            data.layouts[key] = {
+              order: [...s.order, id],
+              hidden: s.hidden,
+              ...(s.more ? { more: s.more.length ? [...s.more, id] : [] } : {}),
+            };
           }
           for (const d of msg.show?.dimmers || []) {
             const s = data.dimmers[d]?.scenes || data.dimmer_default;
@@ -269,7 +273,11 @@
         if (msg.type === "hue_lite/delete_scene") {
           const data = window.sharedData;
           delete data.custom[msg.scene];
-          const forget = (s) => s && { order: s.order.filter((x) => x !== msg.scene), hidden: s.hidden.filter((x) => x !== msg.scene) };
+          const forget = (s) => s && {
+            order: s.order.filter((x) => x !== msg.scene),
+            hidden: s.hidden.filter((x) => x !== msg.scene),
+            ...(s.more ? { more: s.more.filter((x) => x !== msg.scene) } : {}),
+          };
           for (const key of Object.keys(data.layouts)) data.layouts[key] = forget(data.layouts[key]);
           for (const d of Object.values(data.dimmers)) if (d.scenes) d.scenes = forget(d.scenes);
           setTimeout(publish, 0);

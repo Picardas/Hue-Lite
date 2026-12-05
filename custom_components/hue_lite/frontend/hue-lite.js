@@ -1118,8 +1118,9 @@
       if (dragging) moved(ids());
     };
     list.addEventListener("pointerdown", (ev) => {
-      const el = active() && ev.button === 0 && !ev.target.closest("button") && items().find((item) => item.contains(ev.target));
-      if (!el) return;
+      const el = active() && ev.button === 0 && items().find((item) => item.contains(ev.target));
+      const button = ev.target.closest("button");
+      if (!el || (button && button !== el)) return;
       const at = el.getBoundingClientRect();
       drag = {
         el, pointer: ev.pointerId, x: ev.clientX, y: ev.clientY, from: [ev.clientX, ev.clientY],
@@ -1176,7 +1177,7 @@
   // How something being dragged looks, and what's draggable while it can be.
   const DRAG_CSS = `
     .dragging { position: relative; z-index: 2; cursor: grabbing; }
-    .dragging > :not(button) { scale: 1.03; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); border-radius: 12px; }
+    .dragging > :not(button), button.dragging { scale: 1.03; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); border-radius: 12px; }
     .draggable { cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
     .hint { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); }`;
 
@@ -1280,9 +1281,14 @@
   function sceneOrder(all, saved, fallback, hideUnseen = isCustom) {
     const s = saved || fallback || { order: [], hidden: [] };
     const unseen = all.filter((id) => !s.order.includes(id));
+    const order = [...s.order.filter((id) => all.includes(id)), ...unseen];
+    const hidden = [...s.hidden.filter((id) => all.includes(id)), ...unseen.filter(hideUnseen)];
+    if (!Array.isArray(s.more)) return { order, hidden };
+    const more = [...s.more.filter((id) => order.includes(id)), ...(s.more.length ? unseen : [])];
     return {
-      order: [...s.order.filter((id) => all.includes(id)), ...unseen],
-      hidden: [...s.hidden.filter((id) => all.includes(id)), ...unseen.filter(hideUnseen)],
+      order: [...order.filter((id) => !more.includes(id)), ...more],
+      hidden,
+      more,
     };
   }
 
@@ -1316,7 +1322,7 @@
     .expander small { font-size: 11px; line-height: 14px; }
     .scenes.expanded > .expander { background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.14); color: var(--primary-color); }
     .scenes.expanded > .expander .what { color: var(--primary-color); }
-    .scenes.editing > .expander { cursor: default; border: 2px dashed var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.12)); }
+    .scenes.editing > .expander { border: 2px dashed var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.12)); }
     .edit-row { grid-column: span 12; display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
     .edit-row .hint { flex: 1; padding-left: 4px; }
     .scenes:not(.editing) > .edit-row :is(.hint, .reset), .edit-row[hidden] { display: none; }`;
@@ -1334,11 +1340,11 @@
   // `editor(config)`, if given, opens the scene editor while editing: from a
   // tile's pencil (its config: one of your own to change, or a built-in one
   // to copy), or from the + tile at the end (null: a new one).
-  // With `more`, it shows two rows at most: past that, the last place is a
-  // More tile that opens (and closes) the rest. Which scenes are behind it
-  // is just their order, so they're moved in front of it or behind it by
-  // dragging; More itself stays put. Built-in colour scenes aren't drawn
-  // while `noColour` (none of its lights can show colour).
+  // With `more`, by default it shows two rows at most: past that, the last
+  // place is a More tile that opens (and closes) the rest. Dragging scenes in
+  // front of More or behind it (or dragging More) adjusts how many show
+  // before More. Built-in colour scenes aren't drawn while `noColour` (none
+  // of its lights can show colour).
   class SceneSet {
     constructor(holder, configs, { save, edit, editor, hint, resetTitle, usual, more, keepOne }) {
       this.holder = holder;
@@ -1387,9 +1393,27 @@
       for (const config of configs) this._add(config);
       const builtIn = this.ids;
       this.scenes = sceneOrder(this.ids);
-      this.sorter = sortable(this.grid, () => [...this.grid.querySelectorAll(":scope > .cell")], () => this.editing, (ids) => {
-        save({ order: ids, hidden: this.scenes.hidden });
-      });
+      this.sorter = sortable(
+        this.grid,
+        () => [...this.grid.querySelectorAll(":scope > :is(.cell:not(.gone), .expander:not([hidden]))")],
+        () => this.editing,
+        () => save(this._fromDom()),
+      );
+    }
+
+    // The scenes in their order on the page, with those after More in `more`.
+    _fromDom() {
+      const order = [];
+      const more = [];
+      let behind = false;
+      for (const el of this.grid.querySelectorAll(":scope > :is(.cell, .expander)")) {
+        if (el.classList.contains("expander")) behind = true;
+        else {
+          order.push(el.dataset.id);
+          if (behind) more.push(el.dataset.id);
+        }
+      }
+      return this.more ? { order, hidden: this.scenes.hidden, more } : { order, hidden: this.scenes.hidden };
     }
 
     get ids() {
@@ -1420,7 +1444,8 @@
           toast(this.keepOne);
           return;
         }
-        this.save({ order, hidden: hidden.includes(tile.id) ? hidden.filter((s) => s !== tile.id) : [...hidden, tile.id] });
+        const nextHidden = hidden.includes(tile.id) ? hidden.filter((s) => s !== tile.id) : [...hidden, tile.id];
+        this.save({ order, hidden: nextHidden, ...(this.scenes.more ? { more: this.scenes.more } : {}) });
         eye.focus();
       });
       const pen = cell.querySelector(".pen");
@@ -1499,32 +1524,49 @@
       this.arrange(this.scenes, this.editing);
     }
 
-    // Leaves out colour scenes no light can show, and puts More after the
-    // seventh scene shown when there are more than two rows of them: the
-    // scenes after it are behind it until it's opened (while editing,
-    // they're all shown, More marking where the second row ends).
+    // Leaves out colour scenes no light can show, and puts More before the
+    // scenes behind it (`scenes.more`, or by default after the seventh scene
+    // shown when there are more than two rows of them): the scenes after it
+    // are behind it until it's opened (while editing, they're all shown,
+    // with More between them).
     _placeMore(scenes, cells) {
       const gone = (id) => this.noColour && COLOUR_SCENE_IDS.has(id);
       const shown = scenes.order.filter((id) => !scenes.hidden.includes(id) && !gone(id));
-      const cut = this.more && shown.length > 2 * PER_ROW ? shown[2 * PER_ROW - 2] : null;
-      const last = cut ? scenes.order.indexOf(cut) : Infinity;
+      let last = Infinity;
+      if (this.more) {
+        if (Array.isArray(scenes.more)) {
+          last = scenes.order.length - scenes.more.length - 1;
+        } else {
+          const cut = shown.length > 2 * PER_ROW ? shown[2 * PER_ROW - 2] : shown.at(-1);
+          last = cut ? scenes.order.indexOf(cut) : scenes.order.length - 1;
+        }
+      }
+      let behind = 0;
       scenes.order.forEach((id, i) => {
-        cells.get(id).classList.toggle("gone", gone(id));
-        cells.get(id).classList.toggle("beyond", i > last);
+        const isGone = gone(id);
+        const isBeyond = i > last;
+        cells.get(id).classList.toggle("gone", isGone);
+        cells.get(id).classList.toggle("beyond", isBeyond);
+        if (isBeyond && !isGone && !scenes.hidden.includes(id)) behind++;
       });
       const more = this.grid.querySelector(".expander");
-      more.hidden = !cut;
-      this.grid.classList.toggle("expanded", Boolean(cut) && this.expanded && !this.editing);
-      if (!cut) return;
-      if (cells.get(cut).nextElementSibling !== more) cells.get(cut).after(more);
+      const showMore = this.more && (this.editing || behind > 0);
+      more.hidden = !showMore;
+      this.grid.classList.toggle("expanded", behind > 0 && this.expanded && !this.editing);
+      if (!showMore) return;
+      const before = last >= 0 ? cells.get(scenes.order[last]) : null;
+      if (before ? before.nextElementSibling !== more : this.grid.firstElementChild !== more) {
+        if (before) before.after(more);
+        else this.grid.prepend(more);
+      }
       const open = this.expanded && !this.editing;
-      more.disabled = this.editing;
+      more.classList.toggle("draggable", this.editing);
       more.setAttribute("aria-expanded", String(open));
       more.querySelector("ha-icon").setAttribute("icon", open ? "mdi:chevron-up" : "mdi:chevron-down");
       more.querySelector(".what").textContent = open ? "Less" : "More";
-      more.querySelector("small").textContent = this.editing ? "the rest go here" : open ? "" : `${shown.length - (2 * PER_ROW - 1)} more`;
+      more.querySelector("small").textContent = this.editing ? "the rest go here" : open ? "" : `${behind} more`;
       more.title = this.editing ? "Scenes after More are behind it: drag one in front to show it straight away"
-        : open ? "Show just the first two rows" : "Show the rest of the scenes";
+        : open ? "Show fewer scenes" : "Show the rest of the scenes";
     }
   }
 
