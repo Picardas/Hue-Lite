@@ -8,12 +8,12 @@ import secrets
 from typing import Any
 
 from homeassistant.const import ATTR_AREA_ID, ATTR_ENTITY_ID
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import NATURAL, SIGNAL_SHARED
-from .lights import Sender, rgb_color
+from .lights import rgb_color
 from .timeline import PALETTES, PRESETS, SCENE_CYCLE
 
 # The scenes with a tile on the dashboard.
@@ -30,38 +30,26 @@ MAX_CUSTOM = 50
 # The most rooms and lights whose scenes are kept, so the shared settings
 # can't grow without end.
 MAX_LAYOUTS = 500
-MAX_DIMMERS = 100
 
 # The built-in tiles' usual order, as the dashboard shows them (sceneTiles).
 DEFAULT_ORDER = [*PRESETS, NATURAL, *PALETTES]
 
-# Scenes that have been renamed, by their old ids: saved data and actions
-# using an old id get the new one.
-RENAMED = {"movie": "nebula", "moonlit": "moonlight"}
-
-
 # An icon as Home Assistant's icon picker gives it (e.g. mdi:sofa), or none.
 ICON = re.compile(r"(?:[a-z0-9-]+:[a-z0-9-]+)?")
-
-
-def renamed(scene: Any) -> Any:
-    """A scene's id now, if it's been renamed."""
-    return RENAMED.get(scene, scene) if isinstance(scene, str) else scene
 
 
 def scene_set(
     value: Any, tiles: frozenset[str] | set[str] = TILE_SCENES, *, more: bool = True
 ) -> dict[str, list[str]] | None:
     """A set of scenes ({order, hidden}, with optional `more` behind More),
-    stored or sent by a dashboard, or None if it isn't one; renamed scenes
-    get their new ids, and scenes not among `tiles`, or there already, are
-    left out."""
+    stored or sent by a dashboard, or None if it isn't one; scenes not among
+    `tiles`, or there already, are left out."""
     if not isinstance(value, dict):
         return None
 
     def ids(key: str) -> list[str]:
         found = value.get(key)
-        return list(dict.fromkeys(s for s in map(renamed, found) if s in tiles)) if isinstance(found, list) else []
+        return list(dict.fromkeys(s for s in found if isinstance(s, str) and s in tiles)) if isinstance(found, list) else []
 
     order, hidden = ids("order"), ids("hidden")
     if not more or not isinstance(value.get("more"), list):
@@ -137,15 +125,6 @@ class SharedSettings:
     settings and your own scenes, changed from any dashboard and sent to
     every one open."""
 
-    hass: HomeAssistant
-    layouts: dict[str, dict[str, list[str]]]
-    dimmer_settings: dict[str, dict[str, Any]]
-    custom: dict[str, dict[str, Any]]
-    use_dashboard: bool
-    dashboard_added: bool
-    _stale: set[str]
-    sender: Sender
-
     def shared(self) -> dict[str, Any]:
         """What every dashboard shares: the rooms' and lights' scenes, the
         dimmers' settings, a dimmer's scenes until they're set, and your own
@@ -185,7 +164,7 @@ class SharedSettings:
             on = self.on(lights)
             self._stale.update(light for light in lights if light not in on)
             if on:
-                self.spawn(self.send_palette(scene_id, on, 2))
+                self.spawn(self.apply(scene_id, on, 2))
         self._shared_changed()
         return scene_id
 
@@ -266,9 +245,9 @@ class SharedSettings:
         """A light chosen for a dimmer has a new entity id, or with None is
         deleted (a dimmer left with none controls its area again)."""
         for device_id, settings in list(self.dimmer_settings.items()):
-            if old in (lights := settings.get("lights", [])):
-                now = [new if light == old else light for light in lights]
-                self.set_dimmer(device_id, lights=[light for light in now if light])
+            if old in (chosen := settings.get("lights", [])):
+                lights = list(dict.fromkeys(new if x == old else x for x in chosen)) if new else [x for x in chosen if x != old]
+                self.set_dimmer(device_id, lights=lights)
 
     def _rename_in_layouts(self, old: str, new: str | None) -> None:
         """A light shown on its own (in a room with several, whose scenes are

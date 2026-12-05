@@ -1,7 +1,5 @@
 """Which lights an action, routine or dimmer uses, and which it leaves alone."""
 
-from unittest.mock import patch
-
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser, async_fire_time_changed
@@ -82,35 +80,7 @@ async def test_excluded_light_is_never_touched(
     assert EXCLUDED not in hue_lite.scenes
 
 
-async def test_light_excluded_while_in_a_scene_is_let_go(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    registry = er.async_get(hass)
-    await action(hass, "natural_light", {"entity_id": "light.living_room"})
-    registry.async_update_entity("light.living_room", labels={home.labels["exclude"]})
-    await hass.async_block_till_done()
-    assert hue_lite.scenes == {}
-
-    # Switched off and on again, it isn't put back into Natural light.
-    home.turn_on.clear()
-    hass.states.async_set("light.living_room", "off")
-    hass.states.async_set("light.living_room", "on")
-    await settle(hass)
-    assert home.turn_on == []
-
-    # Excluding its area lets a light go too...
-    await action(hass, "apply_preset", {"preset": "rest", "entity_id": "light.bedroom"})
-    ar.async_get(hass).async_update("bedroom", labels={home.labels["exclude"]})
-    await hass.async_block_till_done()
-    assert hue_lite.scenes == {}
-
-    # ...and so does hiding it.
-    desk = add_light(hass, "desk")
-    await action(hass, "natural_light", {"entity_id": desk})
-    registry.async_update_entity(desk, hidden_by=er.RegistryEntryHider.USER)
-    await hass.async_block_till_done()
-    assert hue_lite.scenes == {}
-
-
-async def test_light_let_go_when_its_device_is_excluded(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+async def test_light_let_go_when_it_or_its_device_is_excluded(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
     """Only a change that can exclude a light (its own or its device's
     labels, area, hiding or category) has Hue-Lite look at its lights again."""
     devices, entities = dr.async_get(hass), er.async_get(hass)
@@ -118,29 +88,30 @@ async def test_light_let_go_when_its_device_is_excluded(hass: HomeAssistant, hom
     lamp = add_light(hass, "lamp", device_id=lamp_device.id)
     shelf = add_light(hass, "shelf", device_id=shelf_device.id)
     desk = add_light(hass, "desk")
-    await action(hass, "natural_light", {"entity_id": [lamp, shelf, desk]})
-    assert set(hue_lite.scenes) == {lamp, shelf, desk}
+    await action(hass, "natural_light", {"entity_id": ["light.living_room", "light.bedroom", lamp, shelf, desk]})
+    assert set(hue_lite.scenes) == {"light.living_room", "light.bedroom", lamp, shelf, desk}
 
-    # A firmware update or a new name changes nothing, and isn't looked into.
-    with patch.object(HueLite, "excluded", autospec=True, side_effect=HueLite.excluded) as checked:
-        devices.async_update_device(lamp_device.id, sw_version="2.0")
-        entities.async_update_entity(desk, name="Desk lamp")
-        await settle(hass)
-    assert checked.call_count == 0
-    assert set(hue_lite.scenes) == {lamp, shelf, desk}
-
-    # The lamp's device gets the Exclude label: the lamp is let go.
-    devices.async_update_device(lamp_device.id, labels={home.labels["exclude"]})
+    # A firmware update or a new name changes nothing, and leaves lights in their scenes.
+    devices.async_update_device(lamp_device.id, sw_version="2.0")
+    entities.async_update_entity(desk, name="Desk lamp")
     await settle(hass)
-    assert set(hue_lite.scenes) == {shelf, desk}
+    assert set(hue_lite.scenes) == {"light.living_room", "light.bedroom", lamp, shelf, desk}
 
-    # The shelf's device moves to an excluded area: the shelf is let go.
+    # Excluding the light itself lets it go (and stays out on/off); excluding its area lets a light go too.
+    entities.async_update_entity("light.living_room", labels={home.labels["exclude"]})
+    ar.async_get(hass).async_update("bedroom", labels={home.labels["exclude"]})
+    await settle(hass)
+    assert set(hue_lite.scenes) == {lamp, shelf, desk}
+    home.turn_on.clear()
+    hass.states.async_set("light.living_room", "off")
+    hass.states.async_set("light.living_room", "on")
+    await settle(hass)
+    assert home.turn_on == []
+
+    # The lamp's device gets Exclude, the shelf's device moves to an excluded area, and the desk is hidden: all let go.
+    devices.async_update_device(lamp_device.id, labels={home.labels["exclude"]})
     shed = ar.async_get(hass).async_create("Shed", labels={home.labels["exclude"]})
     devices.async_update_device(shelf_device.id, area_id=shed.id)
-    await settle(hass)
-    assert set(hue_lite.scenes) == {desk}
-
-    # The desk is hidden: it's let go too.
     entities.async_update_entity(desk, hidden_by=er.RegistryEntryHider.USER)
     await settle(hass)
     assert hue_lite.scenes == {}

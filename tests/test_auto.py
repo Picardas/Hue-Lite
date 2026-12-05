@@ -85,46 +85,39 @@ async def test_auto_during_the_evening(
 
 
 async def test_auto_turns_lights_off_when_no_routine_wants_them(
-    hass: HomeAssistant, home: Home, hue_lite: HueLite
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, entry: MockConfigEntry
 ) -> None:
-    # The tests' Thursday lunchtime: no routine has its lights on.
+    office, desk = add_light(hass, "office", "living_room"), add_light(hass, "desk")
+    await tick(hass, freezer, "13:00")
+    await set_up(hass, entry)
+
+    # Lunchtime (no routine running): a light in a scene (on) goes off; one
+    # off stays off; one already on Auto (switched on since) also goes off.
     hass.states.async_set("light.living_room", "on")
     await action(hass, "apply_preset", {"preset": "relax", "entity_id": "light.living_room"})
     await action(hass, "set_auto", {"auto": True, "entity_id": ["light.bedroom", "light.living_room"]})
     await settle(hass)
-    # The light that's on goes off (leaving its scene); the one that's off stays off.
     assert [c.data for c in home.turn_off] == [{"entity_id": ["light.living_room"], "transition": 2}]
     assert (auto(hass), scenes(hass)) == (["light.bedroom", "light.living_room"], {})
 
-
-async def test_auto_again_matches_lights_already_on_it(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    # The living room's on Auto, and switched on by hand since (which keeps it on Auto).
-    await action(hass, "set_auto", {"auto": True, "entity_id": "light.living_room"})
     hass.states.async_set("light.living_room", "on")
-    home.turn_off.clear()
-
-    # Putting the whole home on Auto at lunchtime turns it off with the rest.
     hass.states.async_set("light.bedroom", "on")
+    home.turn_off.clear()
     await action(hass, "set_auto", {"auto": True})
     await settle(hass)
     assert [c.data["entity_id"] for c in home.turn_off] == [["light.bedroom", "light.living_room"]]
 
-
-async def test_auto_turns_lights_off_with_nobody_home_or_after_bedtime(
-    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, entry: MockConfigEntry
-) -> None:
-    office, desk = add_light(hass, "office", "living_room"), add_light(hass, "desk")
-    await tick(hass, freezer, "17:00")
-    await set_up(hass, entry)
+    # Evening with nobody home, or after bedtime: off.
+    hass.states.async_set("light.bedroom", "off")
+    hass.states.async_set("light.living_room", "off")
     hass.states.async_set("zone.home", "0")
-
-    # The evening, but with nobody home the routine isn't on: off.
+    await tick(hass, freezer, "17:00")
+    home.turn_off.clear()
     hass.states.async_set(office, "on")
     await action(hass, "set_auto", {"auto": True, "entity_id": office})
     await settle(hass)
     assert [c.data["entity_id"] for c in home.turn_off] == [[office]]
 
-    # After bedtime, the routine's done for the night: off.
     hass.states.async_set("zone.home", "1")
     await tick(hass, freezer, "23:30")
     home.turn_off.clear()

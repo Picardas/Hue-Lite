@@ -11,15 +11,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.components.lovelace.const import STORAGE_DASHBOARD_CREATE_FIELDS
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import Unauthorized
-from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from custom_components.hue_lite import dashboard, engine
-from custom_components.hue_lite.const import DOMAIN, STORAGE_KEY
+from custom_components.hue_lite import dashboard
+from custom_components.hue_lite.const import DOMAIN
 from custom_components.hue_lite.engine import HueLite
-from custom_components.hue_lite.shared import MAX_LAYOUTS
 from custom_components.hue_lite.timeline import PALETTES, SCENE_CYCLE
 
-from .conftest import Home, add_device, change_options, natural, ours, set_up, settle, ws
+from .conftest import Home, add_device, change_options, natural, ours, settle, ws
 
 
 def events(connection: Mock) -> list[dict[str, Any]]:
@@ -58,124 +57,6 @@ async def test_only_real_scenes_are_taken(hass: HomeAssistant, home: Home, hue_l
     set_scenes(["relax", "relax"]).send_result.assert_called_once()
     assert hue_lite.layouts["x"] == {"order": ["relax"], "hidden": []}
     assert set_scenes(["sleep"]).send_error.call_args.args[1] == "unknown_scene"
-
-
-async def test_damaged_shared_settings_are_left_out(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    hass_storage[STORAGE_KEY] = {
-        "version": 1,
-        "key": STORAGE_KEY,
-        "data": {
-            "layouts": {"living_room": {"order": ["relax", "sleep", 3], "hidden": "nebula"}, "bad": 1},
-            "dimmers": {
-                "dimmer": {"lights": ["light.bedroom", 2], "scenes": "no"},
-                "empty": {},
-                "bad": [],
-                # A dimmer has to step through some scene.
-                "none_shown": {"scenes": {"order": ["relax"], "hidden": ["relax"]}},
-            },
-        },
-    }
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.layouts == {"living_room": {"order": ["relax"], "hidden": []}}
-    assert hue_lite.dimmer_settings == {"dimmer": {"lights": ["light.bedroom"]}}
-
-
-async def test_a_damaged_file_cant_hold_endless_dimmers(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(engine, "MAX_DIMMERS", 2)
-    dimmers = {f"dimmer_{n}": {"lights": ["light.bedroom"]} for n in range(5)}
-    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": {"dimmers": dimmers}}
-    hue_lite = await set_up(hass, entry)
-    assert list(hue_lite.dimmer_settings) == ["dimmer_0", "dimmer_1"]
-
-
-async def test_whole_homes_scenes_move_to_their_own_key(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    """Whole home's scenes were kept as "home", which an area called Home
-    also has: with no such area, they're Whole home's, under its own key now."""
-    whole_home = {"order": ["relax", "energize"], "hidden": ["nebula"]}
-    hass_storage[STORAGE_KEY] = {
-        "version": 1,
-        "key": STORAGE_KEY,
-        "data": {"layouts": {"home": whole_home, "bedroom": {"order": ["rest"], "hidden": []}}},
-    }
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.layouts == {"whole-home": whole_home, "bedroom": {"order": ["rest"], "hidden": []}}
-
-
-async def test_an_area_called_home_keeps_its_scenes(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    """With an area called Home (id "home"), the scenes kept as "home" may
-    be that room's, so they stay with it."""
-    ar.async_get(hass).async_create("Home")
-    hass_storage[STORAGE_KEY] = {
-        "version": 1,
-        "key": STORAGE_KEY,
-        "data": {"layouts": {"home": {"order": ["relax"], "hidden": []}}},
-    }
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.layouts == {"home": {"order": ["relax"], "hidden": []}}
-
-
-async def test_a_saved_dimmers_lights_keep_only_lights(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    """The lights chosen for a dimmer are saved by their entity ids, as the
-    lights on Auto are: anything else in the list (another kind of entity, or
-    a light twice) is left out, and a light that isn't set up yet is kept."""
-    hass_storage[STORAGE_KEY] = {
-        "version": 1,
-        "key": STORAGE_KEY,
-        "data": {"dimmers": {"dimmer": {"lights": ["light.bedroom", "lock.front_door", "light.bedroom", "light.desk"]}}},
-    }
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.dimmer_settings == {"dimmer": {"lights": ["light.bedroom", "light.desk"]}}
-
-
-async def test_saved_rooms_scenes_are_capped(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    """A damaged file with more rooms and lights keeping their own scenes
-    than Hue-Lite allows keeps the first ones, up to the limit; a key too
-    long to be a room's or a light's is left out."""
-    relax = {"order": ["relax"], "hidden": []}
-    layouts = {"k" * 256: relax, **{f"room_{i}": relax for i in range(MAX_LAYOUTS + 100)}}
-    hass_storage[STORAGE_KEY] = {"version": 1, "key": STORAGE_KEY, "data": {"layouts": layouts}}
-    hue_lite = await set_up(hass, entry)
-    assert len(hue_lite.layouts) == MAX_LAYOUTS
-    assert "k" * 256 not in hue_lite.layouts
-    assert f"room_{MAX_LAYOUTS - 1}" in hue_lite.layouts
-
-
-async def test_a_new_scene_shows_in_new_rooms_only_while_theres_room(
-    hass: HomeAssistant, home: Home, hue_lite: HueLite, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A new scene made to show in several rooms that don't keep scenes of
-    their own yet adds them only up to the limit (two, here), counting each."""
-    monkeypatch.setattr(dashboard, "MAX_LAYOUTS", 2)
-    # The living room already keeps its own scenes.
-    hue_lite.set_layout("living_room", {"order": ["relax"], "hidden": []})
-    connection = ws(
-        hass,
-        dashboard.websocket_save_scene,
-        {
-            "type": f"{DOMAIN}/save_scene",
-            "name": "Sea",
-            "icon": "",
-            "colours": [{"rgb": [0, 0, 255], "brightness": 20}],
-            "show": {"layouts": ["living_room", "bedroom", "kitchen", "bedroom"]},
-        },
-    )
-    sea = connection.send_result.call_args.args[1]["id"]
-    # It shows in the living room and the bedroom; the kitchen would be one too many.
-    assert set(hue_lite.layouts) == {"living_room", "bedroom"}
-    assert sea in hue_lite.layouts["living_room"]["order"]
-    assert sea in hue_lite.layouts["bedroom"]["order"]
 
 
 async def test_the_lights_dashboard_is_added_once(hass: HomeAssistant, home: Home, entry: MockConfigEntry, hue_lite: HueLite) -> None:
@@ -226,16 +107,6 @@ def test_the_dashboard_is_one_home_assistant_takes() -> None:
             "require_admin": False,
         }
     )
-
-
-async def test_a_failure_to_add_the_dashboard_is_logged(
-    hass: HomeAssistant, home: Home, hue_lite: HueLite, caplog: pytest.LogCaptureFixture
-) -> None:
-    claim = {"type": f"{DOMAIN}/claim_dashboard", "release": False}
-    ws(hass, dashboard.websocket_claim_dashboard, claim)
-    ws(hass, dashboard.websocket_claim_dashboard, {**claim, "release": True, "error": "Url path needs to contain a hyphen (-)"})
-    assert "Couldn't add the Lights dashboard (it'll be tried again): Url path needs to contain a hyphen (-)" in caplog.text
-    assert not hue_lite.dashboard_added
 
 
 async def test_a_dimmers_lights_and_scenes(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
@@ -301,14 +172,29 @@ async def test_a_dimmer_keeps_up_with_its_lights(hass: HomeAssistant, home: Home
 async def test_commands_need_hue_lite_and_a_limit(
     hass: HomeAssistant, home: Home, entry: MockConfigEntry, hue_lite: HueLite, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Only so many rooms and lights keep scenes of their own (one, here)...
-    monkeypatch.setattr(dashboard, "MAX_LAYOUTS", 1)
+    # Only so many rooms and lights keep scenes of their own (two, here),
+    # including new scenes shown in several rooms...
+    monkeypatch.setattr(dashboard, "MAX_LAYOUTS", 2)
 
     def set_scenes(key: str) -> Mock:
         return ws(hass, dashboard.websocket_set_scenes, {"type": f"{DOMAIN}/set_scenes", "key": key, "scenes": {"order": [], "hidden": []}})
 
     set_scenes("living_room").send_result.assert_called_once()
-    assert set_scenes("bedroom").send_error.call_args.args[1] == "too_many"
+    sea = ws(
+        hass,
+        dashboard.websocket_save_scene,
+        {
+            "type": f"{DOMAIN}/save_scene",
+            "name": "Sea",
+            "icon": "",
+            "colours": [{"rgb": [0, 0, 255], "brightness": 20}],
+            "show": {"layouts": ["living_room", "bedroom", "kitchen", "bedroom"]},
+        },
+    ).send_result.call_args.args[1]["id"]
+    assert set(hue_lite.layouts) == {"living_room", "bedroom"}
+    assert sea in hue_lite.layouts["living_room"]["order"]
+    assert sea in hue_lite.layouts["bedroom"]["order"]
+    assert set_scenes("kitchen").send_error.call_args.args[1] == "too_many"
     set_scenes("living_room").send_result.assert_called_once()
 
     # ...and none answer while Hue-Lite isn't set up.
@@ -382,26 +268,6 @@ async def test_scenes_behind_more_are_kept_and_checked(
         {"type": f"{DOMAIN}/set_dimmer", "device_id": dimmer.id, "scenes": {"order": ["relax", "ember"], "hidden": [], "more": ["ember"]}},
     ).send_result.assert_called_once()
     assert entry.runtime_data.dimmer_settings[dimmer.id]["scenes"] == {"order": ["relax", "ember"], "hidden": []}
-
-
-async def test_damaged_more_in_stored_layouts_is_left_out(
-    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]
-) -> None:
-    hass_storage[STORAGE_KEY] = {
-        "version": 1,
-        "key": STORAGE_KEY,
-        "data": {
-            "layouts": {
-                "living_room": {"order": ["aurora", "relax", "sleep"], "hidden": [], "more": ["aurora", "sleep", 3, "moonlit"]},
-                "bedroom": {"order": ["relax"], "hidden": [], "more": "aurora"},
-            }
-        },
-    }
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.layouts == {
-        "living_room": {"order": ["relax", "aurora", "moonlight"], "hidden": [], "more": ["aurora", "moonlight"]},
-        "bedroom": {"order": ["relax"], "hidden": []},
-    }
 
 
 async def test_custom_scene_keeps_a_rooms_more_up_to_date(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:

@@ -3,13 +3,12 @@ lighting routines for any lights in Home Assistant, chosen by area and label."""
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import config_validation as cv, entity_registry as er, issue_registry as ir
+from homeassistant.helpers import config_validation as cv, issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from . import dashboard, services
-from .config_flow import role_labels
-from .const import DOMAIN, ROLES, STORAGE_KEY, STORAGE_VERSION, label_option
+from .const import DOMAIN, ROLES, STORAGE_KEY, STORAGE_VERSION
 from .engine import HueLite, HueLiteConfigEntry
 
 PLATFORMS = [Platform.NUMBER, Platform.SENSOR, Platform.SWITCH, Platform.TIME]
@@ -38,23 +37,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueLiteConfigEntry) -> b
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: HueLiteConfigEntry) -> bool:
-    """Bring an older entry up to date. Before minor version 2 it had no First
-    one home label, so one is found or created; before 3 it had the evening
-    routine's single switch, which is removed (there's one for Sun–Thu and one
-    for Fri & Sat nights now). An entry from a later major version isn't loaded."""
-    if entry.version > 1:
-        return False
-    if entry.minor_version < 2:
-        missing = [role for role in ROLES if label_option(role) not in entry.options]
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, **role_labels(hass, missing)}, minor_version=2
-        )
-    if entry.minor_version < 3:
-        registry = er.async_get(hass)
-        if old := registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_evening_routine_enabled"):
-            registry.async_remove(old)
-        hass.config_entries.async_update_entry(entry, minor_version=3)
-    return True
+    """An entry from a later major version isn't loaded."""
+    return entry.version == 1
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HueLiteConfigEntry) -> bool:

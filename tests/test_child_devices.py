@@ -40,24 +40,17 @@ def config(hass: HomeAssistant) -> dict[str, Any]:
     return ws(hass, dashboard.websocket_config, {"type": f"{DOMAIN}/config"}).send_result.call_args.args[1]
 
 
-async def test_a_child_light_in_an_excluded_area_is_left_out(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    # The strip is in the garage, which is excluded from lighting...
+async def test_a_child_light_uses_its_parents_area(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    # A strip in the garage (excluded) leaves its segment out too.
     garage = ar.async_get(hass).async_create("Garage", labels={home.labels["exclude"]})
-    _, light = strip(hass, garage.id)
-    # ...so its second segment is too, as it's in the garage as well.
-    assert hue_lite.excluded(light)
-    assert light not in config(hass)["lights"]
+    _, excluded_light = strip(hass, garage.id)
+    assert hue_lite.excluded(excluded_light)
+    assert excluded_light not in config(hass)["lights"]
 
-
-async def test_the_dashboard_shows_a_child_light_in_its_parents_area(
-    hass: HomeAssistant, home: Home, hue_lite: HueLite
-) -> None:
-    # The strip is in the attic, which has a label of its own.
+    # A strip in the attic (with a label) puts its segment in the attic and keeps that label.
     lamps = lr.async_get(hass).async_create("Lamps")
     attic = ar.async_get(hass).async_create("Attic", labels={lamps.label_id})
     _, light = strip(hass, attic.id)
-    # The dashboard is told the segment's light is in the attic, and about
-    # the attic's label.
     setup = config(hass)
     assert setup["areas"][light] == attic.id
     assert setup["areas"]["light.living_room"] == "living_room"

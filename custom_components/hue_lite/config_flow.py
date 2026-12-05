@@ -25,13 +25,11 @@ def _schema(labels: bool) -> vol.Schema:
 
 
 @callback
-def role_labels(hass: HomeAssistant, roles: list[str] | None = None) -> dict[str, str]:
-    """Each role's label (or these roles'): an existing one with its usual
-    id or name, or a new one."""
+def role_labels(hass: HomeAssistant) -> dict[str, str]:
+    """Each role's label: an existing one with its usual id or name, or a new one."""
     registry = lr.async_get(hass)
     options = {}
-    for role in roles or ROLES:
-        label_id, name, icon, color, description = ROLES[role]
+    for role, (label_id, name, icon, color, description) in ROLES.items():
         label = registry.async_get_label(label_id) or next(
             (label for label in registry.async_list_labels() if label.name.casefold() == name.casefold()), None
         )
@@ -43,8 +41,6 @@ def role_labels(hass: HomeAssistant, roles: list[str] | None = None) -> dict[str
 
 class HueLiteConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
-    # Minor version 2 added the First one home label; 3 removed the evening
-    # routine's single switch.
     MINOR_VERSION = 3
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:

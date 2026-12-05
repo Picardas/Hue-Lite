@@ -9,8 +9,6 @@ from homeassistant.helpers import label_registry as lr
 
 from custom_components.hue_lite.const import DOMAIN
 
-from .conftest import Home
-
 
 async def test_user_flow_reuses_and_creates_labels(hass: HomeAssistant) -> None:
     labels = lr.async_get(hass)
@@ -45,19 +43,7 @@ async def test_user_flow_reuses_and_creates_labels(hass: HomeAssistant) -> None:
     assert result["reason"] == "single_instance_allowed"
 
 
-async def test_an_older_setup_gets_the_first_one_home_label(hass: HomeAssistant, home: Home, entry: MockConfigEntry) -> None:
-    """Set up before First one home existed, Hue-Lite finds or creates its label."""
-    older = MockConfigEntry(
-        domain=DOMAIN, title="Hue-Lite", options={key: value for key, value in entry.options.items() if key != "label_first_home"}
-    )
-    older.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(older.entry_id)
-    await hass.async_block_till_done()
-    assert older.minor_version == 3
-    assert older.options["label_first_home"] == older.runtime_data.labels["first_home"] == home.labels["first_home"]
-
-
-async def test_options_flow_remaps_a_label(hass: HomeAssistant, home: Home, entry: MockConfigEntry) -> None:
+async def test_options_flow_remaps_a_label(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     lamps = lr.async_get(hass).async_create("Lamps")

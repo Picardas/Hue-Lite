@@ -8,9 +8,7 @@ out your own scenes through it too."""
 from collections.abc import Callable
 import functools
 import hashlib
-import logging
 from pathlib import Path
-import re
 from typing import Any
 
 import probatio as vol
@@ -36,11 +34,9 @@ from .const import DOMAIN, SIGNAL_SHARED
 from .dimmers import is_dimmer
 from .engine import HueLite, async_get_loaded
 from .lights import light_rgb, rgb_color
-from .shared import DEFAULT_ORDER, MAX_CUSTOM, MAX_LAYOUTS, TILE_SCENES, custom_scene, scene_set
-from .targets import LIGHT, light_area, may_control, taking_part
+from .shared import MAX_CUSTOM, MAX_LAYOUTS, TILE_SCENES, custom_scene, scene_set
+from .targets import LIGHT, light_area, may_control
 from .timeline import PALETTES, PRESETS, kelvin_for, palette_from_stored
-
-_LOGGER = logging.getLogger(__name__)
 
 # Hue-Lite's own websocket error codes (Home Assistant's are in websocket_api).
 ERR_NOT_LOADED = "not_loaded"
@@ -143,21 +139,21 @@ def _config(hue_lite: HueLite) -> dict[str, Any]:
     only lists every label to admins), Hue-Lite's entity ids, the lights that
     take part and their areas, and the scenes' colours."""
     hass = hue_lite.hass
-    devices, areas = dr.async_get(hass), ar.async_get(hass)
+    entities, devices, areas = er.async_get(hass), dr.async_get(hass), ar.async_get(hass)
     wanted = set(hue_lite.labels.values())
+    lights = hue_lite.lights(reachable=False)
     light_areas: dict[str, str | None] = {}
-    for entry in er.async_get(hass).entities.values():
-        if entry.domain != LIGHT:
-            continue
-        wanted |= entry.labels
-        device = devices.async_get(entry.device_id) if entry.device_id else None
+    for entity_id in lights:
+        entry = entities.async_get(entity_id)
+        device = devices.async_get(entry.device_id) if entry and entry.device_id else None
+        area_id = light_area(hass, entry, device) if entry else None
+        light_areas[entity_id] = area_id
+        if entry:
+            wanted |= entry.labels
         if device:
             wanted |= device.labels
-        area_id = light_area(hass, entry, device)
-        light_areas[entry.entity_id] = area_id
         if area_id and (area := areas.async_get_area(area_id)):
             wanted |= area.labels
-    lights = taking_part(hass, hue_lite.labels["exclude"])
     return {
         "roles": hue_lite.labels,
         "labels": [
@@ -169,10 +165,8 @@ def _config(hue_lite: HueLite) -> dict[str, Any]:
         # The lights that take part, for the dashboard to show, and the area
         # each is in (a child device's can come from its parent).
         "lights": lights,
-        "areas": {light: light_areas.get(light) for light in lights},
+        "areas": light_areas,
         "presets": SCENE_COLOURS,
-        # The built-in scenes' usual order.
-        "scenes": DEFAULT_ORDER,
         "dimmers": [
             {"id": device.id, "name": device.name_by_user or device.name or "Hue dimmer", "area_id": device.area_id}
             for device in devices.devices
@@ -187,11 +181,7 @@ def _config(hue_lite: HueLite) -> dict[str, Any]:
 
 
 @websocket_api.websocket_command(
-    {
-        vol.Required("type"): f"{DOMAIN}/claim_dashboard",
-        vol.Optional("release", default=False): bool,
-        vol.Optional("error"): vol.All(str, vol.Length(max=300)),
-    }
+    {vol.Required("type"): f"{DOMAIN}/claim_dashboard", vol.Optional("release", default=False): bool}
 )
 @websocket_api.require_admin
 @_with_hue_lite
@@ -200,11 +190,7 @@ def websocket_claim_dashboard(
 ) -> None:
     """The Lights dashboard is added by an admin's browser, with Home
     Assistant's own dashboard commands. The first to claim it adds it (or
-    finds one already there); `release` gives the claim back if that failed,
-    with the `error`, which goes in the log."""
-    if error := msg.get("error"):
-        # Control characters become spaces, so the browser's text stays on one log line.
-        _LOGGER.warning("Couldn't add the Lights dashboard (it'll be tried again): %s", re.sub(r"[\x00-\x1f\x7f]", " ", error))
+    finds one already there); `release` gives the claim back if that failed."""
     connection.send_result(msg["id"], {"claimed": hue_lite.claim_dashboard(msg["release"])})
 
 
@@ -302,39 +288,29 @@ HUE_GAMUT = color_util.GamutType(
     color_util.XYPoint(0.6915, 0.3083), color_util.XYPoint(0.17, 0.7), color_util.XYPoint(0.1532, 0.0475)
 )
 PERCENT = vol.All(int, vol.Range(1, 100))
-# A scene's colours as the editor sends them: RGB with a brightness each, and
-# optionally the white for white bulbs.
+# A scene's colours as the editor sends them: RGB with a brightness each.
 COLOURS = {
     vol.Required("colours"): vol.All(
         [{vol.Required("rgb"): vol.All([vol.All(int, vol.Range(0, 255))], vol.Length(3, 3)), vol.Required("brightness"): PERCENT}],
         vol.Length(1, 8),
     ),
-    vol.Optional("white"): {vol.Required("brightness"): PERCENT, vol.Required("kelvin"): vol.All(int, vol.Range(2000, 6500))},
 }
 
 
 def _colours(msg: dict[str, Any], before: list[list[float]] | None = None) -> dict[str, list]:
     """The editor's colours as stored: each as [x, y, brightness] inside Hue's
-    gamut, and `white` as [brightness, kelvin] (by default the first colour's
-    nearest white, at the colours' average brightness). Changing a scene
-    (`before`: its stored colours), a colour the editor sends back as it was
-    sent keeps its exact colour, so saving doesn't shift colours a little
-    each time (RGB is only approximately the same colour)."""
+    gamut, and `white` as [brightness, kelvin] (the first colour's nearest
+    white, at the colours' average brightness). Changing a scene (`before`: its
+    stored colours), a colour the editor sends back as it was sent keeps its
+    exact colour, so saving doesn't shift colours a little each time (RGB is
+    only approximately the same colour)."""
     known = {tuple(rgb_color((x, y))): (x, y) for x, y, _ in before or ()}
     colours = [
         [*(known.get(tuple(c["rgb"])) or (round(v, 4) for v in color_util.color_RGB_to_xy(*c["rgb"], HUE_GAMUT))), c["brightness"]]
         for c in msg["colours"]
     ]
-    white = msg.get("white") or {
-        "brightness": round(sum(c["brightness"] for c in msg["colours"]) / len(colours)),
-        "kelvin": kelvin_for(tuple(colours[0][:2])),
-    }
-    return {"colours": colours, "white": [white["brightness"], white["kelvin"]]}
-
-
-def _may_control(connection: websocket_api.ActiveConnection, hue_lite: HueLite, lights: list[str]) -> bool:
-    """Whether the user may control all these lights (see targets.may_control)."""
-    return may_control(hue_lite.hass, connection.user, lights)
+    avg = round(sum(c["brightness"] for c in msg["colours"]) / len(colours))
+    return {"colours": colours, "white": [avg, kelvin_for(tuple(colours[0][:2]))]}
 
 
 def _may_edit_shared(connection: websocket_api.ActiveConnection, hue_lite: HueLite) -> bool:
@@ -363,7 +339,7 @@ def _why_not_change(connection: websocket_api.ActiveConnection, hue_lite: HueLit
         return "You can't control any lights"
     if not connection.user.is_admin and _on_a_dimmer(hue_lite, scene_id):
         return "Only an admin can change a scene a dimmer steps through"
-    if not _may_control(connection, hue_lite, hue_lite.in_scene(scene_id)):
+    if not may_control(hue_lite.hass, connection.user, hue_lite.in_scene(scene_id)):
         return "That scene is on lights you can't control"
     return None
 
@@ -447,7 +423,7 @@ def websocket_preview_scene(hass: HomeAssistant, connection: websocket_api.Activ
     lights = [
         light
         for light in hue_lite.lights({ATTR_ENTITY_ID: msg["lights"]})
-        if not hue_lite.excluded(light) and _may_control(connection, hue_lite, [light])
+        if not hue_lite.excluded(light) and may_control(hass, connection.user, [light])
     ]
     palette = palette_from_stored({**_colours(msg), "drift_minutes": 3})
     hue_lite.spawn(hue_lite.async_preview(lights, palette, connection.context(msg)))
@@ -466,7 +442,7 @@ def websocket_end_preview(hass: HomeAssistant, connection: websocket_api.ActiveC
     """The scene editor closed after trying colours on these lights: saved,
     or cancelled (`restore`), when they go back to how they were. Only
     lights the user may control, as with trying colours."""
-    lights = [light for light in msg["lights"] if _may_control(connection, hue_lite, [light])]
+    lights = [light for light in msg["lights"] if may_control(hass, connection.user, [light])]
     hue_lite.spawn(hue_lite.async_end_preview(lights, msg["restore"], connection.context(msg)))
     connection.send_result(msg["id"])
 

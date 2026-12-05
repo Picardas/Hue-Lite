@@ -123,21 +123,18 @@
     return { type: "custom:hue-lite-light-bar", entities, scenes_entity: setup.entities.light_scenes, ...extra };
   }
 
-  // The built-in scenes, four per row, in their usual order as Hue-Lite gives
-  // it (each room can be set to its own; see the rooms card): the presets,
-  // then Natural light (coloured as it is now) and the colour scenes
-  // (coloured by their lights). `target` is the action target: {area_id},
-  // {label_id}, {entity_id} or {} for every light.
+  // The built-in scenes, four per row, in their usual order (each room can be
+  // set to its own; see the rooms card): the presets, then Natural light
+  // (coloured as it is now) and the colour scenes (coloured by their lights).
+  // `target` is the action target: {area_id}, {label_id}, {entity_id} or {}
+  // for every light.
   function sceneTiles(setup, lights, target) {
     const tile = (extra) => ({
       type: "custom:hue-lite-scene-tile", entities: lights, target, scenes_entity: setup.entities.light_scenes, ...extra,
     });
-    const order = setup.scenes || [...PRESETS, NATURAL, ...COLOUR_SCENES].map((s) => s.id);
-    return order
-      .filter((id) => id === NATURAL.id || BUILT_IN.some((s) => s.id === id))
-      .map((id) => (id === NATURAL.id
-        ? tile({ natural: true, natural_entity: setup.entities.natural_light })
-        : tile({ preset: id, light: setup.presets?.[id] })));
+    return [...PRESETS, NATURAL, ...COLOUR_SCENES].map((s) => (s === NATURAL
+      ? tile({ natural: true, natural_entity: setup.entities.natural_light })
+      : tile({ preset: s.id, light: setup.presets?.[s.id] })));
   }
 
   // A block for the rooms card: a bar for its lights, with its icon (and
@@ -186,11 +183,24 @@
 
   // ---- Views ---------------------------------------------------------------
 
+  function lightIds(hass, lights, pred = () => true) {
+    return lights.filter(pred).map((x) => x.entity_id).sort(byName(hass));
+  }
+
+  function areaMeta(hass, id) {
+    const a = hass.areas?.[id];
+    return { id: id || "no-area", name: a?.name || id || "Other", icon: a?.icon || (id ? "mdi:texture-box" : "mdi:lightbulb-question-outline") };
+  }
+
+  function labelBlock(hass, setup, lights, id, label) {
+    const tagged = lightIds(hass, lights, (x) => labelsOf(hass, x).has(id));
+    return tagged.length ? room(setup, `label:${id}`, label?.name || id, label?.icon || "mdi:label-outline", tagged, { label_id: id }) : null;
+  }
+
   function mainView(hass, setup, path) {
     const roleLabels = Object.values(setup.roles);
     const lights = allLights(hass, setup);
-    const ids = (entries) => entries.map((x) => x.entity_id).sort(byName(hass));
-    const everything = ids(lights);
+    const everything = lightIds(hass, lights);
     // Whole home stays put at the top: a single collapsible block, like a
     // room, with its own saved state and no Rooms toolbar.
     const sections = everything.length ? [{
@@ -207,20 +217,24 @@
     // labels go in one collapsible, reorderable card; Whole home above stays put.
     const rooms = [];
     for (const area of sortedAreas(hass)) {
-      const inArea = ids(lights.filter((x) => areaOf(hass, x) === area.area_id));
-      if (inArea.length) rooms.push(...areaBlocks(setup, area.area_id, area.name, area.icon || "mdi:texture-box", inArea, { area_id: area.area_id }));
+      const inArea = lightIds(hass, lights, (x) => areaOf(hass, x) === area.area_id);
+      const meta = areaMeta(hass, area.area_id);
+      if (inArea.length) rooms.push(...areaBlocks(setup, meta.id, meta.name, meta.icon, inArea, { area_id: area.area_id }));
     }
 
     // Not "other": an area called Other would have that id too.
-    const noArea = ids(lights.filter((x) => !areaOf(hass, x)));
-    if (noArea.length) rooms.push(...areaBlocks(setup, "no-area", "Other", "mdi:lightbulb-question-outline", noArea, { entity_id: noArea }));
+    const noArea = lightIds(hass, lights, (x) => !areaOf(hass, x));
+    if (noArea.length) {
+      const meta = areaMeta(hass, null);
+      rooms.push(...areaBlocks(setup, meta.id, meta.name, meta.icon, noArea, { entity_id: noArea }));
+    }
 
     const labels = setup.labels
       .filter((l) => !roleLabels.includes(l.label_id))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const label of labels) {
-      const tagged = ids(lights.filter((x) => labelsOf(hass, x).has(label.label_id)));
-      if (tagged.length) rooms.push(room(setup, `label:${label.label_id}`, label.name, label.icon || "mdi:label-outline", tagged, { label_id: label.label_id }));
+      const block = labelBlock(hass, setup, lights, label.label_id, label);
+      if (block) rooms.push(block);
     }
     if (rooms.length) {
       sections.push({ type: "grid", column_span: 2, cards: [{ type: "custom:hue-lite-rooms", rooms }] });
@@ -246,66 +260,36 @@
   // The routines, in one card of collapsible blocks like the rooms, with the
   // Timings & fades link at the end. `e` are Hue-Lite's entity ids.
   function routinesCard(e, path) {
+    const item = (entity, name) => ({ entity, name });
+    const schedule = (s1, l1, t1, n1, s2, l2, t2, n2) => ({
+      type: "entities",
+      entities: [item(s1, l1), whenOn(s1, item(t1, n1)), item(s2, l2), whenOn(s2, item(t2, n2))],
+    });
     const routines = [{
-      id: "wake_up",
-      name: "Wake up",
-      icon: "mdi:weather-sunset-up",
-      cards: [{
-        type: "entities",
-        entities: [
-          { entity: e.wake_up_weekdays, name: "Mon–Fri" },
-          whenOn(e.wake_up_weekdays, { entity: e.wake_up_weekday, name: "Wake at" }),
-          { entity: e.wake_up_weekends, name: "Sat & Sun" },
-          whenOn(e.wake_up_weekends, { entity: e.wake_up_weekend, name: "Wake at" }),
-        ],
-      }],
+      id: "wake_up", name: "Wake up", icon: "mdi:weather-sunset-up",
+      cards: [schedule(e.wake_up_weekdays, "Mon–Fri", e.wake_up_weekday, "Wake at", e.wake_up_weekends, "Sat & Sun", e.wake_up_weekend, "Wake at")],
     }, {
-      id: "evening",
-      name: "Evening",
-      icon: "mdi:weather-sunset",
+      id: "evening", name: "Evening", icon: "mdi:weather-sunset",
       cards: [
         // Where it is now, and tonight's times.
         { type: "tile", entity: e.evening_routine, name: "Now", state_content: ["state", "summary"] },
-        {
-          type: "entities",
-          entities: [
-            { entity: e.evening_weeknights, name: "Sun–Thu" },
-            whenOn(e.evening_weeknights, { entity: e.bedtime_weeknight, name: "Bedtime" }),
-            { entity: e.evening_weekends, name: "Fri & Sat" },
-            whenOn(e.evening_weekends, { entity: e.bedtime_weekend, name: "Bedtime" }),
-          ],
-        },
+        schedule(e.evening_weeknights, "Sun–Thu", e.bedtime_weeknight, "Bedtime", e.evening_weekends, "Fri & Sat", e.bedtime_weekend, "Bedtime"),
       ],
     }, {
-      id: "coming_going",
-      name: "Coming & Going",
-      icon: "mdi:home-import-outline",
+      id: "coming_going", name: "Coming & Going", icon: "mdi:home-import-outline",
       cards: [{
-        type: "entities",
-        title: "Coming",
-        entities: [
-          { entity: e.coming_home_enabled, name: "Lights on when I arrive" },
-          whenOn(e.coming_home_enabled, { entity: e.coming_home_only_dark, name: "Only if I arrive after dark" }),
-        ],
+        type: "entities", title: "Coming",
+        entities: [item(e.coming_home_enabled, "Lights on when I arrive"), whenOn(e.coming_home_enabled, item(e.coming_home_only_dark, "Only if I arrive after dark"))],
       }, {
-        type: "entities",
-        title: "Going",
-        entities: [{ entity: e.leaving_home_enabled, name: "Lights off when everyone leaves" }],
+        type: "entities", title: "Going",
+        entities: [item(e.leaving_home_enabled, "Lights off when everyone leaves")],
       }],
     }, {
-      id: "away",
-      name: "Away",
-      icon: "mdi:shield-home-outline",
-      cards: [{
-        type: "entities",
-        entities: [{ entity: e.mimic_presence, name: "Lights on and off in the evening while nobody's home" }],
-      }],
+      id: "away", name: "Away", icon: "mdi:shield-home-outline",
+      cards: [{ type: "entities", entities: [item(e.mimic_presence, "Lights on and off in the evening while nobody's home")] }],
     }];
     const footer = [{
-      type: "heading",
-      heading: "Timings & fades",
-      heading_style: "subtitle",
-      icon: "mdi:tune-variant",
+      type: "heading", heading: "Timings & fades", heading_style: "subtitle", icon: "mdi:tune-variant",
       tap_action: { action: "navigate", navigation_path: `/${path}/settings` },
     }];
     return { type: "custom:hue-lite-routines", routines, footer, entities: e };
@@ -514,12 +498,20 @@
   // into a shadow root.
   class HueLiteCard extends HTMLElement {
     setConfig(config) {
-      if (!Array.isArray(config.entities) || !config.entities.length) throw new Error("entities must be a non-empty list of lights");
+      this._validate(config);
       this._config = config;
       this._seen = null;
       this._root = this._root || this.attachShadow({ mode: "open" });
       this._render();
       this._update();
+    }
+
+    _validate(config) {
+      if (!Array.isArray(config.entities) || !config.entities.length) throw new Error("entities must be a non-empty list of lights");
+    }
+
+    getGridOptions() {
+      return { columns: "full", rows: "auto" };
     }
 
     set hass(hass) {
@@ -531,6 +523,8 @@
     _watching() {
       return this._config.entities;
     }
+
+    _update() {}
 
     _states() {
       return this._config.entities.map((id) => this._hass?.states[id]).filter(Boolean);
@@ -557,10 +551,6 @@
   class HueLiteLightBar extends HueLiteCard {
     getCardSize() {
       return 2;
-    }
-
-    getGridOptions() {
-      return { columns: "full", rows: "auto" };
     }
 
     get _single() {
@@ -808,11 +798,11 @@
   // {entity_id} or {} for all. With `preview` it only shows the scene (a
   // dimmer's): a tap does nothing, and it's never ticked.
   class HueLiteSceneTile extends HueLiteCard {
-    setConfig(config) {
+    _validate(config) {
+      super._validate(config);
       this._scene = config.natural ? NATURAL : BUILT_IN.find((p) => p.id === config.preset)
         || (config.name && { id: config.preset, name: config.name, icon: config.icon || "mdi:palette" });
       if (!this._scene) throw new Error(`unknown preset ${config.preset}`);
-      super.setConfig(config);
     }
 
     getCardSize() {
@@ -928,9 +918,7 @@
   // How each person has their dashboard, saved per signed-in user in Home
   // Assistant's frontend storage (so it follows you across devices),
   // falling back to this browser: the blocks' order and which are collapsed.
-  // Scenes ({order, hidden} by block id) were kept here before Hue-Lite
-  // shared them, and are only read to hand them over. Lists of ids only:
-  // anything else (a damaged layout) is dropped.
+  // Lists of ids only: anything else (a damaged layout) is dropped.
   async function loadLayout(hass, key) {
     let saved;
     try {
@@ -940,12 +928,7 @@
       try { saved = JSON.parse(localStorage.getItem(key)); } catch (err) { /* none */ }
     }
     const ids = (list) => (Array.isArray(list) ? list.filter((id) => typeof id === "string") : []);
-    const scenes = {};
-    if (saved?.scenes && typeof saved.scenes === "object") {
-      for (const [block, s] of Object.entries(saved.scenes)) scenes[block] = { order: ids(s?.order), hidden: ids(s?.hidden) };
-    }
-    const layout = { order: ids(saved?.order), collapsed: ids(saved?.collapsed) };
-    return Object.keys(scenes).length ? { ...layout, scenes } : layout;
+    return { order: ids(saved?.order), collapsed: ids(saved?.collapsed) };
   }
 
   function saveLayout(hass, key, layout) {
@@ -955,8 +938,12 @@
 
   const BLOCKS_CSS = `
     :host { display: block; }
+    h2 { margin: 0; font-size: 16px; font-weight: 500; color: var(--primary-text-color); }
     .blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 16px; align-items: start; }
+    .body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
     .collapsed .body { display: none; }
+    .chev { --mdc-icon-size: 22px; color: var(--secondary-text-color); transition: transform 180ms; flex: none; }
+    .collapsed .chev { transform: rotate(-90deg); }
     ${FOCUS_CSS}`;
 
   // A card of collapsible blocks, each a heading above a body that folds away.
@@ -966,16 +953,12 @@
   // its block is open (`_showOpen`), and can redraw from the states of the
   // entities they're `_watching` (`_update`). One with `_sharedChanged` is
   // told whenever the shared settings change.
-  class CollapsibleBlocks extends HTMLElement {
+  class CollapsibleBlocks extends HueLiteCard {
     setConfig(config) {
-      this._validate(config);
-      this._config = config;
-      this._seen = null;
       this._layout = this._layout || { order: [], collapsed: [] };
-      this._root = this._root || this.attachShadow({ mode: "open" });
       this._blocks = new Map();
       this._children = [];
-      this._render();
+      super.setConfig(config);
       this._arrange();
       if (this._hass && !this._loaded) this._load();
     }
@@ -987,7 +970,7 @@
       if (first && this._sharedChanged) watchShared(hass, this);
       // The cards inside skip redrawing themselves when their own states haven't changed.
       for (const child of this._children) child.hass = hass;
-      if (statesChanged(this, hass, this._watching())) this._update();
+      super.hass = hass;
     }
 
     connectedCallback() {
@@ -996,10 +979,6 @@
 
     disconnectedCallback() {
       shared.cards.delete(this);
-    }
-
-    getGridOptions() {
-      return { columns: "full", rows: "auto" };
     }
 
     // One of the Hue-Lite cards inside, handed hass along with the rest.
@@ -1034,8 +1013,6 @@
     _watching() {
       return [];
     }
-
-    _update() {}
 
     // A block: `head` above an empty body.
     _block(id, head) {
@@ -1612,7 +1589,7 @@
           ${BLOCKS_CSS}
           ${DRAG_CSS}
           .toolbar { display: flex; align-items: center; gap: 4px; padding: 0 4px 8px; }
-          .toolbar h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 500; color: var(--primary-text-color); }
+          .toolbar h2 { flex: 1; }
           .toolbar .hint { display: none; flex: 1; }
           .reordering .toolbar :is(h2, .hint) { display: block; flex: none; }
           .reordering .toolbar .hint { flex: 1; padding-left: 8px; }
@@ -1620,7 +1597,6 @@
           ${SCENES_CSS}
           .head > hue-lite-light-bar { display: block; }
           .reordering .body { display: none; }
-          .body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
         </style>
         <div class="rooms">
         ${this._config.toolbar === false ? "" : `
@@ -1697,30 +1673,8 @@
       for (const set of this._sets.values()) set.colour(mayShowColour(this._hass, set.lights));
     }
 
-    // Everyone's scenes changed. The first time, scenes this user arranged
-    // before they were shared are handed to Hue-Lite, unless there are some
-    // there already.
     _sharedChanged() {
-      if (this._unshared && shared.data) {
-        if (!Object.keys(shared.data.layouts).length) {
-          for (const [key, scenes] of Object.entries(this._unshared)) setScenes(this._hass, key, scenes);
-        }
-        this._unshared = null;
-        this._save();
-      }
       this._arrange();
-    }
-
-    async _load() {
-      await super._load();
-      // Whole home's block was "home" before 2.5.0: it stays folded if it was.
-      if (this._layoutKey === "hue_lite_home" && this._layout.collapsed.includes("home")) {
-        this._layout.collapsed = this._layout.collapsed.map((id) => (id === "home" ? "whole-home" : id));
-        this._arrange();
-      }
-      if (this._layout.scenes) this._unshared = this._layout.scenes;
-      delete this._layout.scenes;
-      if (this._unshared && shared.data) this._sharedChanged();
     }
 
     _showOpen(el, open) {
@@ -1845,7 +1799,6 @@
           ${BLOCKS_CSS}
           .card-head { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; padding: 0 4px; margin-bottom: 8px;
                        cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; border-radius: 8px; }
-          h2 { margin: 0; font-size: 16px; font-weight: 500; color: var(--primary-text-color); }
           .card-head .chev { --mdc-icon-size: 20px; }
           .folded .card-head .chev { transform: rotate(-90deg); }
           .folded :is(.blocks, .footer) { display: none; }
@@ -1856,9 +1809,6 @@
           .text { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 4px 0; }
           .title { font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
           .summary { font-size: 13px; color: var(--secondary-text-color); }
-          .chev { --mdc-icon-size: 22px; color: var(--secondary-text-color); transition: transform 180ms; flex: none; }
-          .collapsed .chev { transform: rotate(-90deg); }
-          .body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
           ${this._css()}
         </style>
         <div class="card">
@@ -2101,8 +2051,8 @@
       this._trying = false;
       this._value = { name: scene.name, icon: scene.icon };
       this._drift = scene.drift_minutes || 3;
-      this._colours = scene.colours.slice(0, 8).map((c) => ({ rgb: [...c.rgb], brightness: c.brightness }));
-      if (!this._colours.length) this._colours.push({ rgb: [255, 170, 90], brightness: 70 });
+      const colours = scene.colours?.length ? scene.colours : [{ rgb: [255, 170, 90], brightness: 70 }];
+      this._colours = colours.slice(0, 8).map((c) => ({ rgb: [...c.rgb], brightness: c.brightness }));
       const root = this.attachShadow({ mode: "open" });
       root.innerHTML = `
         <style>
@@ -2186,7 +2136,7 @@
         this._colours.forEach((c, i) => {
           c.brightness = Math.min(Math.max(Math.round((this._scaling[i] * Number(all.value)) / top), 1), 100);
         });
-        this._rows();
+        this._showValues();
       });
       all.addEventListener("change", () => { this._scaling = null; });
       onActivate($(".more"), () => {
@@ -2279,6 +2229,7 @@
     _showValues() {
       const root = this.shadowRoot;
       for (const [name, value] of Object.entries(sceneLook(this._colours.map((c) => c.rgb)))) this._dialog.style.setProperty(name, value);
+      root.querySelectorAll('.colours input[type="range"]').forEach((el, i) => { el.value = this._colours[i].brightness; });
       root.querySelectorAll(".colours .value").forEach((el, i) => { el.textContent = `${this._colours[i].brightness}%`; });
       const top = Math.max(...this._colours.map((c) => c.brightness));
       const all = root.querySelector(".all");
@@ -2335,9 +2286,9 @@
       try {
         const result = await this._hass.callWS(message);
         const id = result?.id || this._id;
-        if (message.type === `${DOMAIN}/save_scene`) this._saved = this._trying;
-        if (this._trying && message.type === `${DOMAIN}/save_scene` && id) {
-          this._hass.callService(DOMAIN, "apply_preset", { preset: id }, { entity_id: this._lights });
+        if (message.type === `${DOMAIN}/save_scene`) {
+          this._saved = this._trying;
+          if (this._trying && id) this._hass.callService(DOMAIN, "apply_preset", { preset: id }, { entity_id: this._lights });
         }
         this._dialog.close();
       } catch (err) {
@@ -2367,26 +2318,21 @@
   // are no such lights.
   function cardBlock(hass, setup, { entity, area, label }) {
     const lights = allLights(hass, setup);
-    const ids = (entries) => entries.map((x) => x.entity_id).sort(byName(hass));
     if (entity) {
-      const entry = hass.entities?.[entity];
-      if (!entry || !hass.states[entity]) return null;
+      const entry = lights.find((x) => x.entity_id === entity);
+      if (!entry) return null;
       const areaId = areaOf(hass, entry);
-      const inArea = ids(lights.filter((x) => areaOf(hass, x) === areaId));
-      const id = `${areaId || "no-area"}${inArea.length <= 1 ? "" : `|${entity}`}`;
-      const icon = hass.areas?.[areaId]?.icon || (areaId ? "mdi:texture-box" : "mdi:lightbulb-question-outline");
-      return room(setup, id, undefined, icon, [entity], { entity_id: [entity] }, areaShow(setup, areaId || "no-area", inArea));
+      const inArea = lightIds(hass, lights, (x) => areaOf(hass, x) === areaId);
+      const meta = areaMeta(hass, areaId);
+      const id = `${meta.id}${inArea.length <= 1 ? "" : `|${entity}`}`;
+      return room(setup, id, undefined, meta.icon, [entity], { entity_id: [entity] }, areaShow(setup, meta.id, inArea));
     }
     if (area) {
-      const inArea = ids(lights.filter((x) => areaOf(hass, x) === area));
-      const a = hass.areas?.[area];
-      return inArea.length
-        ? room(setup, area, a?.name || area, a?.icon || "mdi:texture-box", inArea, { area_id: area }, areaShow(setup, area, inArea))
-        : null;
+      const inArea = lightIds(hass, lights, (x) => areaOf(hass, x) === area);
+      const meta = areaMeta(hass, area);
+      return inArea.length ? room(setup, meta.id, meta.name, meta.icon, inArea, { area_id: area }, areaShow(setup, meta.id, inArea)) : null;
     }
-    const tagged = ids(lights.filter((x) => labelsOf(hass, x).has(label)));
-    const l = setup.labels.find((x) => x.label_id === label);
-    return tagged.length ? room(setup, `label:${label}`, l?.name || label, l?.icon || "mdi:label-outline", tagged, { label_id: label }) : null;
+    return labelBlock(hass, setup, lights, label, setup.labels.find((x) => x.label_id === label));
   }
 
   // One block of the Lights dashboard on any dashboard: a light, a room or a
@@ -2399,7 +2345,7 @@
   const CARD_RETRY_S = 5;
   const CARD_TRIES = 36;
 
-  class HueLiteLightCard extends HTMLElement {
+  class HueLiteLightCard extends HueLiteCard {
     setConfig(config) {
       if (!config.entity && !config.area && !config.label) throw new Error("Choose a light, a room or a label");
       this._config = config;
@@ -2417,10 +2363,6 @@
 
     getCardSize() {
       return 6;
-    }
-
-    getGridOptions() {
-      return { columns: "full", rows: "auto" };
     }
 
     async _build() {
@@ -2571,10 +2513,8 @@
       });
       await hass.callWS({ type: "lovelace/config/save", url_path: urlPath, config: { strategy: { type: STRATEGY } } });
     } catch (err) {
-      // Give the claim back, so the next admin page load tries again, and
-      // say why in Home Assistant's log.
-      const error = String(err?.message || err?.code || err).slice(0, 300);
-      hass.callWS({ type: `${DOMAIN}/claim_dashboard`, release: true, error }).catch(() => {});
+      // Give the claim back, so the next admin page load tries again.
+      hass.callWS({ type: `${DOMAIN}/claim_dashboard`, release: true }).catch(() => {});
     }
   }
 

@@ -4,7 +4,7 @@ catching up on them after a restart."""
 import asyncio
 from datetime import date, datetime, time, timedelta
 import random
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
@@ -70,14 +70,8 @@ class Routines:
         # Whether everyone's been gone LEAVING_DELAY: the moment Leaving home,
         # taking lights off Auto and Away start from, until someone's home.
         self._empty = False
-        # When everyone went out, and whether Leaving home has run since
-        # (kept across restarts, so one just after they left still runs it).
-        self.left_at: datetime | None = None
-        self.left_done = False
-        # Lights that came on for someone getting home late, and when they go
-        # off (kept across restarts, so they still do).
+        # Lights that came on for someone getting home late, and when they go off.
         self.late: set[str] = set()
-        self.late_until: datetime | None = None
         self._late_off: CALLBACK_TYPE | None = None
         # The end of the last wake-up check: each check covers the time since.
         self._checked = dt_util.now()
@@ -112,16 +106,6 @@ class Routines:
         may not answer, so the routines wait for _catch_up."""
         return self.lite.hass.state is CoreState.running
 
-    def stored_late(self) -> dict[str, Any] | None:
-        """The lights lit for a late arrival and when they go off, as stored."""
-        if not self.late or self.late_until is None:
-            return None
-        return {"lights": sorted(self.late), "until": self.late_until.isoformat()}
-
-    def stored_left(self) -> dict[str, Any] | None:
-        """When everyone went out and whether Leaving home has run, as stored."""
-        return {"at": self.left_at.isoformat(), "done": self.left_done} if self.left_at else None
-
     @callback
     def _catch_up(self, _hass: HomeAssistant) -> None:
         """Once Home Assistant has started, do what fell due in the last
@@ -132,8 +116,7 @@ class Routines:
         off once its evening's over, unless someone's home, when they're
         left. What's been done already (before Hue-Lite was reloaded) isn't
         done again, and what was under way carries on: lights fading into the
-        routine as it brightens, a sunrise, lights lit for a late arrival,
-        and Leaving home just after everyone went out."""
+        routine as it brightens, and a sunrise."""
         lite, now = self.lite, dt_util.now()
         if lite.evening.phase in EVENING_PHASES:
             start = self._at(now.date(), lite.evening.start, now)
@@ -154,42 +137,11 @@ class Routines:
         home = bool(self._home)
         if home or lite.evening.phase not in EVENING_PHASES:
             self._stop_mimicking(turn_off=not home)
-        self._catch_up_late(now)
-        self._catch_up_leaving(now)
+        if self._home == 0 and not self._leaving:
+            self._leaving = async_call_later(lite.hass, LEAVING_DELAY, self._still_empty)
         self._resume_sunrise(now)
         self._checked = min(self._checked, now - CATCH_UP)
         self.tick(now)
-
-    @callback
-    def _catch_up_late(self, now: datetime) -> None:
-        """Lights lit for a late arrival go off when they were due to: later,
-        or now if that was in the last CATCH_UP; further back, they're left."""
-        if not self.late or self.late_until is None:
-            self._forget_late()
-        elif self.late_until > now:
-            self._late_off = async_call_later(self.lite.hass, (self.late_until - now).total_seconds(), self._late_over)
-        elif now - CATCH_UP < self.late_until:
-            self._late_over(now)
-        else:
-            self._forget_late()
-
-    @callback
-    def _catch_up_leaving(self, now: datetime) -> None:
-        """Nobody home: if everyone went out just before the restart, Leaving
-        home still runs once they've been gone LEAVING_DELAY. Otherwise (it
-        ran, or they went out long ago) the house counts as empty again once
-        that's lasted, without switching anything off. Someone home: their
-        going out is forgotten."""
-        if self._home:
-            self._set_left(None)
-            return
-        if self._home != 0 or self._leaving:
-            return
-        due = self.left_at + timedelta(seconds=LEAVING_DELAY) if self.left_at else None
-        if due is not None and not self.left_done and now - CATCH_UP < due:
-            self._leaving = async_call_later(self.lite.hass, max((due - now).total_seconds(), 0), self._everyone_left)
-        else:
-            self._leaving = async_call_later(self.lite.hass, LEAVING_DELAY, self._still_empty)
 
     @callback
     def async_stop(self) -> None:
@@ -408,30 +360,30 @@ class Routines:
         The lights are marked as wake-up's (which takes them out of Natural
         light and the routine, so neither moves them during the fade) until
         they're changed or turned off; one that is stays as it is."""
-        lite = self.lite
         # When it was due to start (later lights on Auto join it on that time).
-        lite.last_wake_up = wake - timedelta(minutes=lite.settings["wake_up_fade_minutes"])
-        lite.set_scene(lights, WAKE_UP)
+        self.lite.last_wake_up = wake - timedelta(minutes=self.lite.settings["wake_up_fade_minutes"])
+        self.lite.set_scene(lights, WAKE_UP)
+        await self._sunrise(lights, wake)
+
+    async def _sunrise(self, lights: list[str], wake: datetime, done: float = 0) -> None:
+        """Send the sunrise (from `done` through the fade) to the lights still
+        in their wake-up, reaching Energize at the `wake` time."""
+        lite = self.lite
         self._waking += 1
         try:
-            await lite.sender.send(lights, PRESETS["nightlight"], 0)
-            await asyncio.sleep(2)
-            await self._sunrise(lights, wake, sunrise_from(0))
+            if not done:
+                await lite.sender.send(lights, PRESETS["nightlight"], 0)
+                await asyncio.sleep(2)
+            steps = sunrise_from(done)
+            fade = max((wake - dt_util.utcnow()).total_seconds(), 60)
+            for i, (preset, share) in enumerate(steps):
+                if not (lights := [light for light in lights if lite.scenes.get(light) == WAKE_UP]):
+                    return
+                await lite.sender.send(lights, PRESETS[preset], fade * share / 100)
+                if i < len(steps) - 1:
+                    await asyncio.sleep(fade * share / 100)
         finally:
             self._waking -= 1
-
-    async def _sunrise(self, lights: list[str], wake: datetime, steps: list[tuple[str, float]]) -> None:
-        """Send the sunrise's `steps` (each a preset and the % of the time
-        left it takes) to the lights still in their wake-up, reaching the last
-        at the `wake` time."""
-        lite = self.lite
-        fade = max((wake - dt_util.utcnow()).total_seconds(), 60)
-        for i, (preset, share) in enumerate(steps):
-            if not (lights := [light for light in lights if lite.scenes.get(light) == WAKE_UP]):
-                return
-            await lite.sender.send(lights, PRESETS[preset], fade * share / 100)
-            if i < len(steps) - 1:
-                await asyncio.sleep(fade * share / 100)
 
     @callback
     def _resume_sunrise(self, now: datetime) -> None:
@@ -443,14 +395,7 @@ class Routines:
             return
         wake = woke + timedelta(minutes=lite.settings["wake_up_fade_minutes"])
         if woke <= now < wake and (lights := lite.in_scene(WAKE_UP)):
-            lite.spawn(self._resumed_sunrise(lights, wake, (now - woke) / (wake - woke)))
-
-    async def _resumed_sunrise(self, lights: list[str], wake: datetime, done: float) -> None:
-        self._waking += 1
-        try:
-            await self._sunrise(lights, wake, sunrise_from(done))
-        finally:
-            self._waking -= 1
+            lite.spawn(self._sunrise(lights, wake, (now - woke) / (wake - woke)))
 
     @callback
     def _let_go_after_wake_up(self, now: datetime) -> None:
@@ -485,13 +430,10 @@ class Routines:
         if new.state == "0":
             # Gone for a while, so a brief location glitch doesn't count.
             self._leaving = async_call_later(self.lite.hass, LEAVING_DELAY, self._everyone_left)
-            if self.left_at is None:
-                self._set_left(dt_util.utcnow())
         # Only a real count going up: not the zone coming back from unknown.
         before, after = _people(old), _people(new)
         if after:
             self._empty = False
-            self._set_left(None)
         if before is not None and after is not None and after > before:
             # Someone's home: Away stops, leaving its lights as they are.
             self._stop_mimicking(turn_off=False)
@@ -525,8 +467,6 @@ class Routines:
             lite.spawn(lite.apply(NATURAL, natural, 2, parent))
             if lite.evening.phase in ("nightlight", "night"):
                 self.late.update(natural)
-                self.late_until = dt_util.utcnow() + timedelta(seconds=LATE_ARRIVAL)
-                lite.save()
                 if self._late_off:
                     self._late_off()
                 self._late_off = async_call_later(lite.hass, LATE_ARRIVAL, self._late_over)
@@ -534,15 +474,8 @@ class Routines:
     @callback
     def _late_over(self, _now: datetime) -> None:
         """Lights that came on for a late arrival go off."""
-        lights, self._late_off = sorted(self.late), None
-        self._forget_late()
+        lights, self.late, self._late_off = sorted(self.late), set(), None
         self.lite.switch_off_still_in(lights, NATURAL, 60)
-
-    @callback
-    def _forget_late(self) -> None:
-        if self.late or self.late_until is not None:
-            self.late, self.late_until = set(), None
-            self.lite.save()
 
     @callback
     def _everyone_left(self, _now: datetime) -> None:
@@ -552,9 +485,6 @@ class Routines:
         (Leaving home is off) stay on Auto, so bedtime still fades them out.
         The routines' labels take their lights again next time."""
         self._still_empty(_now)
-        if self.left_at is not None and not self.left_done:
-            self.left_done = True
-            self.lite.save()
         lite = self.lite
         leaving = lite.settings["leaving_home_enabled"]
         on = lite.on(lite.lights())
@@ -566,27 +496,6 @@ class Routines:
     def _still_empty(self, _now: datetime) -> None:
         self._leaving = None
         self._empty = True
-
-    @callback
-    def _set_left(self, at: datetime | None) -> None:
-        """Everyone went out at `at` (Leaving home not run yet), or with None
-        someone's home."""
-        if (self.left_at, self.left_done) != (at, False):
-            self.left_at, self.left_done = at, False
-            self.lite.save()
-
-    @callback
-    def renamed(self, old: str, new: str) -> None:
-        """A light has a new entity id: if Away switched it on, or it came on
-        for a late arrival, it's still turned off when that's over."""
-        changed = False
-        for lights in (self.mimicked, self.late):
-            if old in lights:
-                lights.discard(old)
-                lights.add(new)
-                changed = True
-        if changed:
-            self.lite.save()
 
     # ---- Away ----------------------------------------------------------------
 

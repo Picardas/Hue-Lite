@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from custom_components.hue_lite import dashboard
 from custom_components.hue_lite.const import DOMAIN
 from custom_components.hue_lite.engine import HueLite
-from custom_components.hue_lite.timeline import PALETTES, PRESETS, Light
+from custom_components.hue_lite.timeline import PALETTES, PRESETS
 
 from .conftest import Home, action, add_device, add_light, ws
 from .test_child_devices import strip
@@ -72,6 +72,7 @@ async def test_hue_bulbs_get_richer_colours_than_other_bulbs(hass: HomeAssistant
         bare: colours[3].xy_color,
         ikea: colours[4].xy_color,
     }
+    assert colours[3].rich_xy is None  # Aurora's fourth (soft violet) stays the same for everyone
     assert colours[4].rich_xy is not None  # the other make could have had a richer one
     # They're more vivid, and each at its colour's brightness.
     assert colours[0].rich_xy != colours[0].xy_color
@@ -81,15 +82,6 @@ async def test_hue_bulbs_get_richer_colours_than_other_bulbs(hass: HomeAssistant
     assert [(c.data["entity_id"], c.data["color_temp_kelvin"]) for c in home.turn_on if "color_temp_kelvin" in c.data] == [
         ([white], PALETTES["aurora"].white.kelvin)
     ]
-
-
-async def test_a_colour_without_a_richer_one_is_the_same_for_everyone(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    # Aurora's fourth colour (a soft violet) is the usual one on a Hue bulb too.
-    lights = [bulb(hass, f"{n}_hue", HUE, model_id="LCT015") for n in range(4)]
-    await action(hass, "apply_preset", {"preset": "aurora", "entity_id": lights})
-    fourth = PALETTES["aurora"].colour(3)
-    assert fourth.rich_xy is None
-    assert sent(home)[lights[3]] == fourth.xy_color
 
 
 async def test_a_hue_bulb_keeps_its_richer_colour_dimmed_and_drifting(
@@ -115,7 +107,7 @@ async def test_a_hue_bulb_keeps_its_richer_colour_dimmed_and_drifting(
     # first's), still richer, and still at that share of its brightness.
     monkeypatch.setattr(HueLite, "_drift_step", staticmethod(lambda palette: 1))
     home.turn_on.clear()
-    await hue_lite.send_palette("nebula", lights, 120)
+    await hue_lite.apply("nebula", lights, 120)
     assert sent(home) == richer(1)
     assert {c.data["brightness_pct"] for c in home.turn_on} == {round(palette.colour(n + 1).brightness_pct * 50 / palette.colour(n).brightness_pct) for n in range(5)}
 
@@ -165,15 +157,3 @@ async def test_presets_and_your_own_scenes_are_the_same_on_every_bulb(hass: Home
     home.turn_on.clear()
     await action(hass, "apply_preset", {"preset": scene, "entity_id": [hue, ikea]})
     assert sent(home) == {hue: red, ikea: red}
-
-
-def test_a_lights_colour_for_hue_bulbs() -> None:
-    # Without a richer colour, a light is the same for everyone; with one, it
-    # keeps it when it's dimmed or rounded.
-    plain = Light(50, (0.3, 0.3), 4000)
-    assert plain.colour_data(rich=True) == plain.colour_data() == {"brightness_pct": 50, "xy_color": [0.3, 0.3]}
-    richer = Light(50, (0.3, 0.3), 4000, rich_xy=(0.31234, 0.2999))
-    assert richer.colour_data()["xy_color"] == [0.3, 0.3]
-    assert richer.colour_data(rich=True)["xy_color"] == [0.31234, 0.2999]
-    assert richer.scaled(0.5).rich_xy == richer.rich_xy
-    assert richer.rounded().rich_xy == (0.3123, 0.2999)

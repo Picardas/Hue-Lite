@@ -2,7 +2,6 @@
 http server, with real users: an admin, an ordinary user and a read-only
 one (who may control no lights)."""
 
-import logging
 from typing import Any
 
 import pytest
@@ -169,21 +168,6 @@ async def test_scene_names_are_kept_apart(hass: HomeAssistant, hue_lite: HueLite
 # ---- What's sent -------------------------------------------------------------
 
 
-async def test_a_scene_named_in_an_action_is_short_and_on_one_line(
-    hass: HomeAssistant, hue_lite: HueLite, dashboards: dict[str, Any], caplog: pytest.LogCaptureFixture
-) -> None:
-    """An unknown scene's name is quoted in the error Home Assistant logs, so
-    a long or multi-line one is refused before it gets there."""
-    forged = "x\n2026-11-20 03:00:00.000 ERROR (MainThread) [homeassistant.components.http.ban] Login attempt failed"
-    for preset in (forged, "x" * 65):
-        answer = await send(dashboards["reader"], type="call_service", domain=DOMAIN, service="apply_preset", service_data={"preset": preset})
-        assert error(answer) == websocket_api.ERR_INVALID_FORMAT
-    assert not [record for record in caplog.records if record.levelno >= logging.ERROR and "Login attempt failed" in record.getMessage()]
-    # A scene that isn't there, named on one line, is still just reported.
-    answer = await send(dashboards["user"], type="call_service", domain=DOMAIN, service="apply_preset", service_data={"preset": "x" * 64})
-    assert error(answer) == websocket_api.ERR_SERVICE_VALIDATION_ERROR
-
-
 async def test_colours_can_be_tried_on_a_big_houses_lights(
     hass: HomeAssistant, hue_lite: HueLite, dashboards: dict[str, Any]
 ) -> None:
@@ -193,17 +177,6 @@ async def test_colours_can_be_tried_on_a_big_houses_lights(
     for command in ({"type": f"{DOMAIN}/preview_scene", "colours": SEA}, {"type": f"{DOMAIN}/end_preview", "restore": True}):
         assert error(await send(dashboards["user"], **command, lights=lights[:MAX_PREVIEW])) is None
         assert error(await send(dashboards["user"], **command, lights=lights)) == websocket_api.ERR_INVALID_FORMAT
-
-
-async def test_the_dashboards_error_stays_on_one_log_line(
-    hass: HomeAssistant, hue_lite: HueLite, dashboards: dict[str, Any], caplog: pytest.LogCaptureFixture
-) -> None:
-    """When an admin's browser couldn't add the Lights dashboard, its error
-    goes in the log as one line, whatever it says."""
-    claim = {"type": f"{DOMAIN}/claim_dashboard", "release": True, "error": "boom\n2026-11-20 03:00:00.000 ERROR forged\x1b[31m"}
-    assert error(await send(dashboards["admin"], **claim)) is None
-    logged = next(record.getMessage() for record in caplog.records if "Lights dashboard" in record.getMessage())
-    assert logged.endswith("boom 2026-11-20 03:00:00.000 ERROR forged [31m")
 
 
 # ---- Light groups ------------------------------------------------------------

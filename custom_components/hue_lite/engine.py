@@ -23,8 +23,6 @@ import asyncio
 from collections.abc import Coroutine, Iterable, Mapping
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-import itertools
-import re
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -64,15 +62,12 @@ from .const import (
     DEFAULT_SETTINGS,
     DOMAIN,
     EVENING_PHASES,
-    LATE_ARRIVAL,
     NAME,
     NATURAL,
-    NUMBERS,
     ROLES,
     ROUTINE,
     STORAGE_KEY,
     STORAGE_VERSION,
-    TIMES,
     WAKE_UP,
     label_option,
 )
@@ -80,13 +75,9 @@ from .lights import Sender
 from .routines import Routines
 from .shared import (
     CUSTOM_PREFIX,
-    MAX_CUSTOM,
-    MAX_DIMMERS,
-    MAX_LAYOUTS,
     TILE_SCENES,
     SharedSettings,
     custom_scene,
-    renamed,
     scene_set,
     stored_dimmer,
 )
@@ -129,153 +120,34 @@ def async_get_loaded(hass: HomeAssistant) -> HueLite | None:
     return entries[0].runtime_data if entries else None
 
 
-# The most lights kept in each stored list (those on Auto, those Away
-# switched on, those in a scene), so a damaged file can't slow every start.
-MAX_STORED_LIGHTS = 5000
-
-# Whole home's key for its scenes, as the dashboard has it (an area's id never
-# has a hyphen), and its key before 2.5.0.
-WHOLE_HOME = "whole-home"
-WHOLE_HOME_WAS = "home"
-
-# A time as the time entities keep it: HH:MM, or HH:MM:SS.
-TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?")
-
-
-def _is_time(value: str) -> bool:
-    return TIME.fullmatch(value) is not None
-
-
-def _setting(key: str, value: Any) -> Any:
-    """A stored setting as it can be used, or None: of its default's type
-    (so not a bool for a number), a time as HH:MM, and a number brought
-    within its range."""
-    if key not in DEFAULT_SETTINGS or type(value) is not type(DEFAULT_SETTINGS[key]):
-        return None
-    if key in TIMES:
-        return value if _is_time(value) else None
-    if key in NUMBERS:
-        _, low, high, _ = NUMBERS[key]
-        return min(max(value, low), high)
-    return value
-
-
-def _is_light_id(value: Any) -> bool:
-    """Whether a stored value can be a light's entity id."""
-    return isinstance(value, str) and value.startswith(f"{LIGHT}.") and len(value) <= 255
-
-
-def _stored_lights(value: Any) -> list[str]:
-    """A stored list of lights: the entity ids in it that can be lights',
-    each once, and at most MAX_STORED_LIGHTS of them. Lights not set up
-    (yet) are kept."""
-    if not isinstance(value, list):
-        return []
-    return list(itertools.islice(dict.fromkeys(filter(_is_light_id, value)), MAX_STORED_LIGHTS))
-
-
-def _stored_dimmer(value: dict[str, Any], tiles: set[str]) -> dict[str, Any]:
-    """A stored dimmer's settings (see shared.stored_dimmer), with its lights
-    kept as other stored lists of lights are."""
-    found = stored_dimmer(value, tiles)
-    if lights := _stored_lights(found.pop("lights", None)):
-        found["lights"] = lights
-    return found
+def _instant(value: Any) -> datetime | None:
+    when = dt_util.parse_datetime(value) if isinstance(value, str) else None
+    return when if when and when.tzinfo else None
 
 
 def _stored(data: Any) -> dict[str, Any]:
-    """The stored data, brought up to date from earlier versions (the evening
-    routine's one switch is now one for Sun–Thu nights and one for Fri & Sat
-    nights, both starting as it was; renamed scenes get their new ids), with
-    anything of the wrong kind left out: a damaged file, a scene there isn't
-    any more, or a setting of the wrong type, which keeps its default (a bad
-    time would break every minute's tick); a number out of range is brought
-    within it, and lists are capped."""
+    """The stored settings, scenes and routine state."""
     data = data if isinstance(data, dict) else {}
-
-    def part(key: str, kind: type) -> Any:
-        return data[key] if isinstance(data.get(key), kind) else kind()
-
-    settings, scenes = part("settings", dict), part("scenes", dict)
-    layouts, dimmer_settings, dimmed = part("layouts", dict), part("dimmers", dict), part("dimmed", dict)
-    if isinstance(was := settings.get("evening_routine_enabled"), bool):
-        settings = {"evening_weeknights": was, "evening_weekends": was, **settings}
-    # Your own scenes first: lights, rooms and dimmers can be in them.
     custom = {
-        scene_id: scene
-        for scene_id, value in list(part("custom_scenes", dict).items())[:MAX_CUSTOM]
-        if isinstance(scene_id, str) and scene_id.startswith(CUSTOM_PREFIX) and (scene := custom_scene(value))
+        k: s
+        for k, v in (data.get("custom_scenes") or {}).items()
+        if isinstance(k, str) and k.startswith(CUSTOM_PREFIX) and (s := custom_scene(v))
     }
     tiles = TILE_SCENES | custom.keys()
+    valid = SCENES | custom.keys()
     return {
-        "settings": {key: value for key, was in settings.items() if (value := _setting(key, was)) is not None},
-        "scenes": dict(
-            itertools.islice(
-                (
-                    (light, scene)
-                    for light, was in scenes.items()
-                    if _is_light_id(light) and isinstance(was, str) and ((scene := renamed(was)) in SCENES or scene in custom)
-                ),
-                MAX_STORED_LIGHTS,
-            )
-        ),
+        "settings": {k: v for k, v in (data.get("settings") or {}).items() if k in DEFAULT_SETTINGS},
+        "scenes": {k: v for k, v in (data.get("scenes") or {}).items() if v in valid},
         "custom_scenes": custom,
-        "auto": _stored_lights(data.get("auto")),
-        "mimicked": _stored_lights(data.get("mimicked")),
-        "dimmed": {
-            light: float(level)
-            for light, level in dimmed.items()
-            if type(level) in (int, float) and 0 < level <= 100
-        },
+        "auto": list(data.get("auto") or ()),
+        "mimicked": list(data.get("mimicked") or ()),
+        "dimmed": dict(data.get("dimmed") or {}),
         "last_wake_up": _instant(data.get("last_wake_up")),
         "last_evening": _instant(data.get("last_evening")),
-        "late": _stored_late(data.get("late")),
-        "left": _stored_left(data.get("left")),
-        "dashboard_added": data.get("dashboard_added") is True,
-        "layouts": dict(
-            itertools.islice(
-                (
-                    (key, setup)
-                    for key, value in layouts.items()
-                    if isinstance(key, str) and len(key) <= 255 and (setup := scene_set(value, tiles))
-                ),
-                MAX_LAYOUTS,
-            )
-        ),
-        "dimmers": dict(
-            itertools.islice(
-                (
-                    (device, found)
-                    for device, value in dimmer_settings.items()
-                    if isinstance(value, dict) and (found := _stored_dimmer(value, tiles))
-                ),
-                MAX_DIMMERS,
-            )
-        ),
+        "dashboard_added": bool(data.get("dashboard_added")),
+        "layouts": {k: s for k, v in (data.get("layouts") or {}).items() if (s := scene_set(v, tiles))},
+        "dimmers": {k: s for k, v in (data.get("dimmers") or {}).items() if isinstance(v, dict) and (s := stored_dimmer(v, tiles))},
     }
-
-
-def _stored_late(value: Any) -> dict[str, Any] | None:
-    """The lights that came on for a late arrival and when they go off, or
-    None: lights are kept as other stored lists of lights are, and a time
-    further on than a late arrival lasts (and a minute) drops it all."""
-    if not isinstance(value, dict):
-        return None
-    lights, until = _stored_lights(value.get("lights")), _instant(value.get("until"))
-    if not lights or until is None or until > dt_util.utcnow() + timedelta(seconds=LATE_ARRIVAL, minutes=1):
-        return None
-    return {"lights": lights, "until": until}
-
-
-def _stored_left(value: Any) -> dict[str, Any] | None:
-    """When everyone went out and whether Leaving home has run since, or
-    None: a time more than a minute ahead drops it."""
-    if not isinstance(value, dict):
-        return None
-    at = _instant(value.get("at"))
-    if at is None or at > dt_util.utcnow() + timedelta(minutes=1):
-        return None
-    return {"at": at, "done": value.get("done") is True}
 
 
 def _own_light(state: State | None) -> dict[str, Any]:
@@ -290,19 +162,6 @@ def _own_light(state: State | None) -> dict[str, Any]:
     elif xy := attributes.get("xy_color"):
         data["xy_color"] = list(xy)
     return data
-
-
-def _instant(value: Any) -> datetime | None:
-    """A stored time with its time zone, or None. A stored time is in the
-    past (or within a day); one far in the future would overflow when the
-    routines add to it, so it's None too."""
-    try:
-        when = dt_util.parse_datetime(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    if when is None or when.tzinfo is None or when > dt_util.utcnow() + timedelta(days=1):
-        return None
-    return when
 
 
 class HueLite(SharedSettings):
@@ -392,11 +251,6 @@ class HueLite(SharedSettings):
         self.settings.update(data["settings"])
         self.last_wake_up = data["last_wake_up"]
         self.layouts, self.dimmer_settings = data["layouts"], data["dimmers"]
-        # Before 2.5.0, Whole home's scenes were kept as "home", which is also
-        # an area called Home's key: they move unless there's such an area.
-        if WHOLE_HOME_WAS in self.layouts and WHOLE_HOME not in self.layouts and not ar.async_get(self.hass).async_get_area(WHOLE_HOME_WAS):
-            self.layouts[WHOLE_HOME] = self.layouts.pop(WHOLE_HOME_WAS)
-            self.save()
         self.dashboard_added = data["dashboard_added"] and self.use_dashboard
         self.natural, self.evening = self._targets(dt_util.now())
         self.followed = {NATURAL: self.natural, ROUTINE: self.evening}
@@ -409,11 +263,6 @@ class HueLite(SharedSettings):
         self.dimmed = {light: level for light, level in data["dimmed"].items() if light in self.scenes}
         self.routines.mimicked = {light for light in data["mimicked"] if not self.excluded(light)}
         self.last_evening = data["last_evening"]
-        if late := data["late"]:
-            self.routines.late = {light for light in late["lights"] if not self.excluded(light)}
-            self.routines.late_until = late["until"]
-        if left := data["left"]:
-            self.routines.left_at, self.routines.left_done = left["at"], left["done"]
 
     @callback
     def async_start(self) -> None:
@@ -459,8 +308,6 @@ class HueLite(SharedSettings):
             "custom_scenes": self.custom,
             "mimicked": sorted(self.routines.mimicked),
             "last_evening": self.last_evening.isoformat() if self.last_evening else None,
-            "late": self.routines.stored_late(),
-            "left": self.routines.stored_left(),
         }
 
     @callback
@@ -592,7 +439,7 @@ class HueLite(SharedSettings):
         """A scene's id from its id or, for one of your own, its name (either
         ignoring case and spaces at either end; an id comes first), or
         `scene` as it is when there's no such scene."""
-        name = renamed(scene.strip().casefold())
+        name = scene.strip().casefold()
         if self.is_scene(name):
             return name
         return next((scene_id for scene_id, s in self.custom.items() if s["name"].casefold() == name), scene)
@@ -628,14 +475,15 @@ class HueLite(SharedSettings):
         whether any changed."""
         changed = False
         for light in lights:
-            if self.scenes.get(light, "") == scene or (scene and self.excluded(light)):
-                continue
-            changed = True
-            self.dimmed.pop(light, None)
-            self._easing.pop(light, None)
+            if self.dimmed.pop(light, None) is not None:
+                changed = True
             # Changed meanwhile, it's no longer as it was before colours were
             # tried on it.
             self._previewed.pop(light, None)
+            if self.scenes.get(light, "") == scene or (scene and self.excluded(light)):
+                continue
+            changed = True
+            self._easing.pop(light, None)
             if scene:
                 self.scenes[light] = scene
             else:
@@ -672,11 +520,7 @@ class HueLite(SharedSettings):
         if not lights:
             return
         self.set_scene(lights, preset, leave_auto=True)
-        self._undim(lights)
-        if preset in self.palettes:
-            await self.send_palette(preset, lights, 0.4, parent)
-        else:
-            await self.sender.send(lights, PRESETS[preset], 0.4, parent)
+        await self.apply(preset, lights, 0.4, parent)
 
     async def async_natural_light(self, lights: list[str], follow: bool = True, parent: Context | None = None) -> None:
         """Someone picked Natural light: the lights leave Auto, go into it
@@ -686,7 +530,6 @@ class HueLite(SharedSettings):
             self.set_scene([light for light in lights if self.scenes.get(light) == NATURAL], "")
         elif lights:
             self.set_scene(lights, NATURAL, leave_auto=True)
-            self._undim(lights)
             await self.apply(NATURAL, lights, 2, parent)
 
     async def async_next_scene(
@@ -777,17 +620,19 @@ class HueLite(SharedSettings):
             self._easing.pop(light, None)
             state = self.hass.states.get(light)
             on = state is not None and state.state == STATE_ON
-            if brightness_pct is None:
-                now = round((state.attributes.get("brightness") or 0) / 2.55) if on else 0
-                pct = min(max(now + (step_pct or 0), 1), 100)
-            else:
-                pct = min(max(round(brightness_pct), 1), 100)
+            base = (round((state.attributes.get("brightness") or 0) / 2.55) if on else 0) + (step_pct or 0) if brightness_pct is None else round(brightness_pct)
+            pct = min(max(base, 1), 100)
             scene_light = wanted.get(light)
             if scene_light is not None:
-                full, until = self._dimming_from(light, scene_light, ramp, ramp_full, nightlights)
+                scene = self.scenes.get(light, "")
+                if scene == ROUTINE and ramp is not None:
+                    full = ramp_full
+                    self._easing[light] = ramp
+                elif light in nightlights.get(scene, ()):
+                    full = self.target(scene).light.brightness_pct
+                else:
+                    full = scene_light.brightness_pct
                 self.dimmed[light] = pct / full
-                if until is not None:
-                    self._easing[light] = until
                 kept = True
             if on or scene_light is None:
                 brightness.setdefault(pct, []).append(light)
@@ -803,26 +648,6 @@ class HueLite(SharedSettings):
                 for pct, group in brightness.items()
             ),
         )
-
-    def _dimming_from(
-        self,
-        light: str,
-        scene_light: Light,
-        ramp: datetime | None,
-        ramp_full: float,
-        nightlights: dict[str, set[str]],
-    ) -> tuple[float, datetime | None]:
-        """The brightness a light's dimmed level is a share of, and until when
-        it's held at the level it was given (see async_set_brightness):
-        `ramp` is when the routine will have brightened (None if it isn't
-        brightening), `ramp_full` its brightness then, and `nightlights` the
-        lights Natural light and the routine give Nightlight now."""
-        scene = self.scenes.get(light, "")
-        if scene == ROUTINE and ramp is not None:
-            return ramp_full, ramp
-        if light in nightlights.get(scene, ()):
-            return self.target(scene).light.brightness_pct, None
-        return scene_light.brightness_pct, None
 
     def _wanted(
         self, lights: list[str], scene: str | None = None, nightlights: dict[str, set[str]] | None = None
@@ -846,8 +671,9 @@ class HueLite(SharedSettings):
                     wanted = palette.white
                 else:
                     if current not in places:
-                        places[current] = {bulb: i for i, bulb in enumerate(self._palette_order(current))}
-                    wanted = palette.colour(places[current][light] + self._drift_step(palette))
+                        order = [b for b in sorted(set(self.in_scene(current)) | set(lights)) if self.sender.has_colour(b)]
+                        places[current] = {bulb: i for i, bulb in enumerate(order)}
+                    wanted = palette.colour(places[current].get(light, 0) + self._drift_step(palette))
             elif current == NATURAL or (current == ROUTINE and self.evening.phase in EVENING_PHASES):
                 if current not in nightlights:
                     nightlights[current] = self._nightlights(current)
@@ -856,11 +682,6 @@ class HueLite(SharedSettings):
                 continue
             groups.setdefault(wanted, []).append(light)
         return groups
-
-    def _undim(self, lights: list[str]) -> None:
-        """Lights picked for a scene again get its full brightness."""
-        for light in lights:
-            self.dimmed.pop(light, None)
 
     async def _send(self, lights: list[str], light: Light, transition: float, parent: Context | None = None) -> None:
         """Send `light` to lights in a scene, each at its own level."""
@@ -881,15 +702,6 @@ class HueLite(SharedSettings):
 
     # ---- Colour scenes -------------------------------------------------------
 
-    async def send_palette(self, scene: str, lights: list[str], transition: float, parent: Context | None = None) -> None:
-        """Turn lights on in a colour scene. Each colour bulb gets the colour
-        (with its brightness) for its place among the scene's colour bulbs,
-        moved on one colour every `drift_minutes`, so a room shows several and
-        they drift; white bulbs get the scene's white."""
-        palette = self.palettes[scene]
-        colour = [light for light in lights if self.sender.has_colour(light)]
-        await self._spread(palette, lights, self._palette_order(scene, colour), self._drift_step(palette), transition, parent)
-
     async def async_preview(self, lights: list[str], palette: Palette, parent: Context | None = None) -> None:
         """Show colours being picked for a scene on these lights, spread
         across the colour bulbs as a colour scene's are (white bulbs get its
@@ -907,7 +719,13 @@ class HueLite(SharedSettings):
         }
         self.set_scene(lights, "", leave_auto=True)
         self._previewed.update(was)
-        await self._spread(palette, lights, sorted(light for light in lights if self.sender.has_colour(light)), 0, 0.4, parent)
+        order = sorted(light for light in lights if self.sender.has_colour(light))
+        by_colour: dict[int, list[str]] = {}
+        for i, light in enumerate(order):
+            by_colour.setdefault(i % len(palette.colours), []).append(light)
+        groups = [(palette.colour(index), group) for index, group in sorted(by_colour.items())]
+        groups.append((palette.white, [light for light in lights if light not in order]))
+        await self._send_each(groups, 0.4, parent)
 
     async def async_end_preview(self, lights: list[str], restore: bool, parent: Context | None = None) -> None:
         """The scene editor's closed. Saved, the lights are in the new scene
@@ -942,24 +760,6 @@ class HueLite(SharedSettings):
             *(self.sender.call("turn_on", [light], parent=parent, transition=0.4, **_own_light(back[light][3])) for light in own),
         )
 
-    async def _spread(
-        self, palette: Palette, lights: list[str], order: list[str], step: int, transition: float, parent: Context | None
-    ) -> None:
-        """Send a colour scene's colours round the colour bulbs in `order`,
-        starting `step` colours on, and its white to the other lights."""
-        by_colour: dict[int, list[str]] = {}
-        for light in lights:
-            if light in order:
-                by_colour.setdefault((order.index(light) + step) % len(palette.colours), []).append(light)
-        groups = [(palette.colour(index), group) for index, group in sorted(by_colour.items())]
-        groups.append((palette.white, [light for light in lights if light not in order]))
-        await self._send_each(groups, transition, parent)
-
-    def _palette_order(self, scene: str, joining: list[str] | None = None) -> list[str]:
-        """The colour bulbs in a colour scene (with those joining it), in the
-        order its colours go round them."""
-        return sorted({*(joining or []), *(light for light in self.in_scene(scene) if self.sender.has_colour(light))})
-
     @staticmethod
     def _drift_step(palette: Palette) -> int:
         return int(dt_util.utcnow().timestamp()) // (palette.drift_minutes * 60)
@@ -982,7 +782,7 @@ class HueLite(SharedSettings):
             if self.sender.has_colour(light):
                 lights.setdefault(self.scenes[light], []).append(light)
         for scene, on in lights.items():
-            self.spawn(self.send_palette(scene, on, due[scene].drift_minutes * 60))
+            self.spawn(self.apply(scene, on, due[scene].drift_minutes * 60))
 
     # ---- Changes to the lights -----------------------------------------------
 
@@ -1108,7 +908,6 @@ class HueLite(SharedSettings):
                     self._changed()
                 self._rename_in_dimmers(old, light)
                 self._rename_in_layouts(old, light)
-                self.routines.renamed(old, light)
             if old or EXCLUDING_ENTITY_CHANGES.intersection(data["changes"]):
                 self._release_excluded()
 

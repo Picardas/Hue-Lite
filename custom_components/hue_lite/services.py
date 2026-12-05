@@ -16,9 +16,7 @@ from .engine import HueLite, async_get_loaded
 from .targets import may_control
 
 _IDS = vol.All(cv.ensure_list, [cv.string])
-# A scene's id or one of your own scenes' names: short, and on one line (it's
-# quoted in the error when there's no such scene).
-PRESET = vol.All(cv.string, vol.Length(1, 64), vol.Match(r"^[^\x00-\x1f\x7f]*$"))
+PRESET = vol.All(cv.string, vol.Length(1, 64))
 
 TARGET_KEYS = (ATTR_ENTITY_ID, ATTR_AREA_ID, ATTR_FLOOR_ID, ATTR_DEVICE_ID, ATTR_LABEL_ID)
 TARGET = {vol.Optional(key): cv.entity_ids if key == ATTR_ENTITY_ID else _IDS for key in TARGET_KEYS}

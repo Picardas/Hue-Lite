@@ -105,6 +105,7 @@
       { entity_id: "switch.hue_lite_coming_home", state: "on", attributes: {} },
       { entity_id: "switch.hue_lite_coming_home_only_after_dark", state: "on", attributes: {} },
       { entity_id: "switch.hue_lite_lights_off_when_everyone_leaves", state: "off", attributes: {} },
+      { entity_id: "switch.hue_lite_mimic_presence", state: "off", attributes: {} },
       {
         entity_id: "sensor.hue_lite_light_scenes", state: "4",
         attributes: {
@@ -131,9 +132,10 @@
     const setup = {
       // The lights that take part, as Hue-Lite sends them (not excluded, hidden or groups).
       lights: ["light.bedroom", "light.floor_lamp", "light.kitchen", "light.lamp", "light.living_room", "light.office"],
-      roles: { evening: "evening", wake_up: "wake_up", nightlight: "nightlight", coming_home: "coming_home", exclude: "lighting_exclude" },
+      roles: { evening: "evening", wake_up: "wake_up", nightlight: "nightlight", coming_home: "coming_home", first_home: "first_one_home", exclude: "lighting_exclude" },
       labels: [
         { label_id: "evening", name: "Evening", icon: "mdi:weather-sunset" },
+        { label_id: "first_one_home", name: "First one home", icon: null },
         { label_id: "lighting_exclude", name: "Exclude from lighting", icon: null },
         { label_id: "lamps", name: "Lamps", icon: "mdi:lamp" },
         { label_id: "empty", name: "Nothing here", icon: null },
@@ -153,6 +155,7 @@
         coming_home_enabled: "switch.hue_lite_coming_home",
         coming_home_only_dark: "switch.hue_lite_coming_home_only_after_dark",
         leaving_home_enabled: "switch.hue_lite_lights_off_when_everyone_leaves",
+        mimic_presence: "switch.hue_lite_mimic_presence",
       },
       presets: {
         energize: { rgb_colors: [[255, 253, 248]] },
@@ -181,8 +184,6 @@
     // Hue-Lite's shared settings, as its websocket keeps them: set_scenes,
     // set_dimmer, save_scene and delete_scene change them and tell every
     // subscriber. One scene of your own, Disco, is shown in the bedroom.
-    // ?unshared starts with scenes saved the old way, per user, to see them
-    // handed over.
     const DEFAULT_ORDER = ["energize", "cool_bright", "read", "relax", "rest", "nightlight", "natural", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"];
     window.sharedData = {
       layouts: { bedroom: { order: [...DEFAULT_ORDER, "custom_disco"], hidden: [] } }, dimmers: {},
@@ -199,9 +200,7 @@
     };
     const subscribers = new Set();
     const publish = () => { for (const cb of subscribers) cb(JSON.parse(JSON.stringify(window.sharedData))); };
-    window.userData = location.search.includes("unshared")
-      ? { hue_lite_rooms: { order: [], collapsed: [], scenes: { living_room: { order: ["relax", "energize"], hidden: ["aurora"] } } } }
-      : {};
+    window.userData = {};
 
     window.calls = [];
     window.hass = {

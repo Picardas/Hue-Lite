@@ -72,9 +72,6 @@ async def test_your_own_scenes(
     assert scenes == {"custom_disco": "Disco", "custom_teal": "Teal"}
     await action(hass, "apply_preset", {"preset": " teal ", "entity_id": lamp})
     assert entry.runtime_data.scenes[lamp] == "custom_teal"
-    # A built-in scene's old id still works (Moonlit is called Moonlight now).
-    await action(hass, "apply_preset", {"preset": "moonlit", "entity_id": lamp})
-    assert entry.runtime_data.scenes[lamp] == "moonlight"
 
 
 async def test_making_changing_and_deleting_scenes(
@@ -152,36 +149,26 @@ async def test_making_changing_and_deleting_scenes(
     assert hue_lite.dimmer_settings == {}
 
 
-async def test_trying_colours_on_the_lights(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    # The living room's in Natural light; the editor shows two colours on
-    # it and the bedroom (not the excluded garden light): they leave their scene.
-    await action(hass, "natural_light", {"entity_id": "light.living_room"})
-    home.turn_on.clear()
-    msg = {
-        "type": f"{DOMAIN}/preview_scene",
-        "lights": ["light.living_room", "light.bedroom", "light.garden"],
-        "colours": [{"rgb": [255, 0, 0], "brightness": 80}, {"rgb": [0, 0, 255], "brightness": 20}],
-    }
-    ws(hass, dashboard.websocket_preview_scene, msg)
-    await settle(hass)
-    assert {c.data["entity_id"][0]: c.data["brightness_pct"] for c in home.turn_on} == {"light.bedroom": 80, "light.living_room": 20}
-    assert hue_lite.scenes == {}
-
-
 async def test_cancelling_after_trying_colours_puts_the_lights_back(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    """Trying colours takes the lights out of their scene and Auto. Cancelling
-    the editor puts them back as they were: the living room in Relax, the
-    bedroom off and on Auto, a lamp at its own brightness and colour
-    temperature. Saving leaves them in the new scene."""
+    """Trying colours (not on excluded lights) takes lights out of their
+    scene and Auto. Cancelling puts them back as they were: Relax, off on
+    Auto, and a lamp's own brightness and colour temperature. Saving leaves
+    them as they are."""
     lamp = add_light(hass, "lamp", "living_room")
     await action(hass, "apply_preset", {"entity_id": "light.living_room", "preset": "relax"})
     hass.states.async_set("light.living_room", "on", context=ours(hue_lite))
     await action(hass, "set_auto", {"entity_id": "light.bedroom", "auto": True})
     hass.states.async_set(lamp, "on", {"brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000})
-    lights = ["light.living_room", "light.bedroom", lamp]
-    trying = {"type": f"{DOMAIN}/preview_scene", "lights": lights, "colours": [{"rgb": [255, 0, 0], "brightness": 80}]}
+    lights = ["light.living_room", "light.bedroom", lamp, "light.garden"]
+    trying = {
+        "type": f"{DOMAIN}/preview_scene",
+        "lights": lights,
+        "colours": [{"rgb": [255, 0, 0], "brightness": 80}, {"rgb": [0, 0, 255], "brightness": 20}],
+    }
+    home.turn_on.clear()
     ws(hass, dashboard.websocket_preview_scene, trying)
     await settle(hass)
+    assert {c.data["entity_id"][0]: c.data["brightness_pct"] for c in home.turn_on} == {"light.bedroom": 80, lamp: 20, "light.living_room": 80}
     assert (hue_lite.scenes, hue_lite.auto) == ({}, set())
 
     # Cancelled: each goes back.
@@ -270,22 +257,3 @@ async def test_cancelling_puts_a_light_that_was_off_back_in_its_scene(hass: Home
     hass.states.async_set("light.bedroom", "on")
     await settle(hass)
     assert [c.data["brightness_pct"] for c in home.turn_on] == [56]
-
-
-async def test_damaged_scenes_are_left_out(hass: HomeAssistant, home: Home, entry: MockConfigEntry, hass_storage: dict[str, Any]) -> None:
-    stored(
-        hass_storage,
-        custom_scenes={
-            "custom_teal": TEAL,
-            "relax": TEAL,  # not one of yours
-            "custom_dark": {**TEAL, "colours": [[0.2, 0.3, 0]]},
-            "custom_many": {**DISCO, "colours": [[0.2, 0.3, 50]] * 9},
-            "custom_slow": {**DISCO, "drift_minutes": 90},
-            "custom_white": {**TEAL, "white": [50, 9000]},
-            "custom_nameless": {**TEAL, "name": " "},
-        },
-        layouts={"kitchen": {"order": ["custom_teal", "custom_dark", "relax"], "hidden": []}},
-    )
-    hue_lite = await set_up(hass, entry)
-    assert hue_lite.custom == {"custom_teal": {**TEAL, "drift_minutes": 3}}
-    assert hue_lite.layouts == {"kitchen": {"order": ["custom_teal", "relax"], "hidden": []}}
