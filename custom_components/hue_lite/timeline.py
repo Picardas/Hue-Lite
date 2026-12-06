@@ -96,7 +96,7 @@ class Palette:
         """The light for a colour bulb at `index` (round the palette)."""
         x, y, brightness = self.colours[index % len(self.colours)]
         rich = self.rich[index % len(self.colours)] if self.rich else None
-        return Light(brightness, (x, y), self.white.kelvin, rich_xy=rich)
+        return Light(brightness, (x, y), self.white.kelvin, self.white.as_temperature, rich_xy=rich)
 
     @property
     def drifts(self) -> bool:
@@ -140,13 +140,13 @@ def richer_xy(xy: tuple[float, float]) -> tuple[float, float] | None:
     return None
 
 
-def palette_from_stored(scene: dict[str, Any]) -> Palette:
+def palette_from_stored(scene: dict[str, Any], *, as_temperature: bool = False) -> Palette:
     """One of your own scenes, as stored (already checked): its colours as
     [x, y, brightness], `white` as [brightness, kelvin], and its drift."""
     brightness, kelvin = scene["white"]
     colours = tuple((x, y, b) for x, y, b in scene["colours"])
-    rich = tuple(richer_xy((x, y)) for x, y, _ in colours)
-    return Palette(colours, Light(brightness, colours[0][:2], kelvin), scene["drift_minutes"], rich if any(rich) else ())
+    rich = () if as_temperature else tuple(richer_xy((x, y)) for x, y, _ in colours)
+    return Palette(colours, Light(brightness, colours[0][:2], kelvin, as_temperature), scene["drift_minutes"], rich if any(rich) else ())
 
 
 # Hue-Lite's colour scenes. Each colour is (x, y, brightness %), inside Hue's

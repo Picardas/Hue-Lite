@@ -123,9 +123,8 @@ order:
 - Tap the icon to switch the light or room on or off.
 - Slide any bar (a single light, a room, Whole home or a label group) to dim
   each light proportionally while keeping it in its scene.
-- Hold any bar for Hue-Lite's colour & warmth picker (vivid colours get an
-  extra Gamut C saturation boost on Philips Hue colour bulbs, and can be saved
-  straight into a scene).
+- Hold any bar for Home Assistant's light dialog (colour, warmth and settings
+  for a single light, or across all lights in a room or group).
 - **Auto** is at the end of the bar. Whole home's shows on only when every
   light is on Auto.
 - Tap the name to show or hide the scenes (and individual light sliders in
@@ -216,8 +215,9 @@ on the Hue-Lite device page instead.
   - Your own dynamic scenes work the same way, at their own speed.
   - Philips Hue colour bulbs get slightly more vivid versions of most of
     Nebula's and Aurora's colours, some of Ember's and Forest's, and vivid
-    colours picked in your own scenes or the colour picker: the same colours,
-    nearer the edge of Hue's gamut C. Other bulbs keep the standard gamut.
+    colours picked in your own scenes (or when setting a room's colour): the
+    same colours, nearer the edge of Hue's gamut C. Other bulbs keep the
+    standard gamut.
 - **Natural light** follows the sun:
   1. Energize from dawn.
   2. Cool bright by midday.

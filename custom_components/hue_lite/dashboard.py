@@ -300,17 +300,23 @@ COLOURS = {
 def _colours(msg: dict[str, Any], before: list[list[float]] | None = None) -> dict[str, list]:
     """The editor's colours as stored: each as [x, y, brightness] inside Hue's
     gamut, and `white` as [brightness, kelvin] (the first colour's nearest
-    white, at the colours' average brightness). Changing a scene (`before`: its
-    stored colours), a colour the editor sends back as it was sent keeps its
-    exact colour, so saving doesn't shift colours a little each time (RGB is
-    only approximately the same colour)."""
-    known = {tuple(rgb_color((x, y))): (x, y) for x, y, _ in before or ()}
-    colours = [
-        [*(known.get(tuple(c["rgb"])) or (round(v, 4) for v in color_util.color_RGB_to_xy(*c["rgb"], HUE_GAMUT))), c["brightness"]]
-        for c in msg["colours"]
-    ]
+    white, or `msg["kelvin"]` when given, at the colours' average brightness).
+    When `kelvin` is given (picking white warmth in a room dialog), `colours`
+    uses its matching `xy` so `xy`-only colour strips follow it too. Changing a
+    scene (`before`: its stored colours), a colour the editor sends back as it
+    was sent keeps its exact colour, so saving doesn't shift colours a little
+    each time (RGB is only approximately the same colour)."""
+    if (kelvin := msg.get("kelvin")) is not None:
+        xy = tuple(round(v, 4) for v in color_util.color_hs_to_xy(*color_util.color_temperature_to_hs(kelvin)))
+        colours = [[*xy, c["brightness"]] for c in msg["colours"]]
+    else:
+        known = {tuple(rgb_color((x, y))): (x, y) for x, y, _ in before or ()}
+        colours = [
+            [*(known.get(tuple(c["rgb"])) or (round(v, 4) for v in color_util.color_RGB_to_xy(*c["rgb"], HUE_GAMUT))), c["brightness"]]
+            for c in msg["colours"]
+        ]
     avg = round(sum(c["brightness"] for c in msg["colours"]) / len(colours))
-    return {"colours": colours, "white": [avg, kelvin_for(tuple(colours[0][:2]))]}
+    return {"colours": colours, "white": [avg, kelvin or kelvin_for(tuple(colours[0][:2]))]}
 
 
 def _may_edit_shared(connection: websocket_api.ActiveConnection, hue_lite: HueLite) -> bool:
@@ -412,7 +418,12 @@ MAX_PREVIEW = 500
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/preview_scene", vol.Required("lights"): vol.All(cv.entity_ids, vol.Length(1, MAX_PREVIEW)), **COLOURS}
+    {
+        vol.Required("type"): f"{DOMAIN}/preview_scene",
+        vol.Required("lights"): vol.All(cv.entity_ids, vol.Length(1, MAX_PREVIEW)),
+        vol.Optional("kelvin"): vol.All(int, vol.Range(2000, 6500)),
+        **COLOURS,
+    }
 )
 @_with_hue_lite
 def websocket_preview_scene(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any], hue_lite: HueLite) -> None:
@@ -425,7 +436,7 @@ def websocket_preview_scene(hass: HomeAssistant, connection: websocket_api.Activ
         for light in hue_lite.lights({ATTR_ENTITY_ID: msg["lights"]})
         if not hue_lite.excluded(light) and may_control(hass, connection.user, [light])
     ]
-    palette = palette_from_stored({**_colours(msg), "drift_minutes": 3})
+    palette = palette_from_stored({**_colours(msg), "drift_minutes": 3}, as_temperature="kelvin" in msg)
     hue_lite.spawn(hue_lite.async_preview(lights, palette, connection.context(msg)))
     connection.send_result(msg["id"])
 

@@ -7,7 +7,7 @@
 // integration tells it which labels drive the routines and its own entity ids
 // (websocket `hue_lite/config`). Also defines its cards:
 //   custom:hue-lite-light-bar   a light or set of them (slide to dim): tap to toggle,
-//                               Auto at the end, hold any bar for the colour picker
+//                               Auto at the end, hold any bar for its light dialog
 //   custom:hue-lite-scene-tile  a scene button (Natural light, a preset, a colour scene
 //                               or one of your own) that lights up while its lights are in it
 //   custom:hue-lite-rooms       the rooms' lights as collapsible, reorderable blocks,
@@ -16,7 +16,7 @@
 //   custom:hue-lite-dimmers     each Hue dimmer: the lights it controls and its scenes
 //   custom:hue-lite-light-card  one block of the Lights dashboard (a light, room or
 //                               label group) for any dashboard, in the card picker
-//   hue-lite-scene-editor       the dialog for picking a live colour or making/changing a scene
+//   hue-lite-scene-editor       the dialog for making or changing one of your own scenes
 //
 // Each room's and light's scenes, your own scenes and the dimmers' settings
 // are kept by Hue-Lite and shared by every dashboard (websocket
@@ -317,7 +317,7 @@
       "",
       `**Away**: once everyone's been gone two minutes, in the evening (from the evening routine's start until bedtime), one of the *${label("evening")}* lights switches on every 10 to 30 minutes, or one it switched on goes off again, so the house looks lived in. Lights it didn't switch on are left alone. It stops when someone gets home and turns its lights off at bedtime.`,
       "",
-      "**Dimming & colour**: slide any light or room to dim while keeping it in its scene (Natural light keeps following the sun, a colour scene keeps drifting). Hold any bar for the colour and warmth picker, with extra saturation on Philips Hue colour bulbs. Dimming a light during its wake-up stops its sunrise there.",
+      "**Dimming & colour**: slide any light or room to dim while keeping it in its scene (Natural light keeps following the sun, a colour scene keeps drifting). Hold any bar for its light dialog (colour and warmth). Dimming a light during its wake-up stops its sunrise there.",
       "",
       "**Hue dimmer switches** control the lights in their area, or the ones chosen on the Dimmers card: On steps through their scenes (set on the same card), Off turns them off, Up and Down dim them.",
       "",
@@ -655,10 +655,14 @@
         });
       }
 
-      // Tap toggles (or opens scenes when expandable); holding any bar opens
-      // Hue-Lite's colour and warmth picker instead of the default card.
+      // Tap toggles (or opens scenes when expandable); holding opens Home
+      // Assistant's light dialog (directly for one light, or for the group).
       const wasHold = onHold(card, () => {
-        openLightPicker(this._hass, this._config.entities, this._el.name.textContent);
+        if (this._single) {
+          this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: this._config.entities[0] }, bubbles: true, composed: true }));
+        } else {
+          openGroupMoreInfo(this, this._config.entities, this._el.name.textContent);
+        }
       });
       const toggle = () => {
         if (!wasHold()) this._toggle();
@@ -766,6 +770,7 @@
         this._el.auto.title = (all ? "On Auto" : onAuto ? `${onAuto} of ${of} on Auto` : "Not on Auto")
           + ": following wake up and the evening routine. Tap to " + (all ? "stop." : "start.");
       }
+      this._syncGroupDialog?.();
     }
   }
 
@@ -2039,7 +2044,9 @@
         const chip = document.createElement("button");
         chip.className = "role-chip";
         chip.textContent = `${name}${suffix}`;
-        onActivate(chip, () => openLightPicker(this._hass, [entry.entity_id], name));
+        onActivate(chip, () => chip.dispatchEvent(new CustomEvent("hass-more-info", {
+          detail: { entityId: entry.entity_id }, bubbles: true, composed: true,
+        })));
         box.appendChild(chip);
       }
     }
@@ -2249,7 +2256,7 @@
     }
   }
 
-  // ---- Scene editor --------------------------------------------------------
+  // ---- Scene editor & group light dialog ----------------------------------
 
   const hex = (rgb) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
   // The drift slider's steps, in minutes.
@@ -2260,37 +2267,187 @@
   function rgbToHs(rgb) {
     const [r, g, b] = rgb.map((v) => v / 255);
     const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-    const s = max ? d / max : 0;
-    const h = !d ? 0 : max === r ? ((g - b) / d + (g < b ? 6 : 0)) / 6 : max === g ? ((b - r) / d + 2) / 6 : ((r - g) / d + 4) / 6;
-    return [h, s];
+    const s = max ? (d / max) * 100 : 0;
+    const h = !d ? 0 : 60 * (max === r ? ((g - b) / d + (g < b ? 6 : 0)) : max === g ? (b - r) / d + 2 : (r - g) / d + 4);
+    return [Math.round(h), Math.round(s)];
   }
-  function hsToRgb(h, s) {
+  function hsToRgb(hDeg, sPct) {
+    const h = ((hDeg % 360) + 360) % 360 / 360;
+    const s = Math.max(0, Math.min(1, sPct / 100));
     const f = (n) => { const k = (n + h * 6) % 6; return Math.round(255 * (1 - s * Math.max(Math.min(k, 4 - k, 1), 0))); };
     return [f(5), f(3), f(1)];
   }
-  function kelvinToRgb(k) {
-    const t = k / 100;
-    const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
-    const r = t <= 66 ? 255 : 329.698727 * ((t - 60) ** -0.1332047592);
-    const g = t <= 66 ? 99.4708025 * Math.log(t) - 161.119568 : 288.122169 * ((t - 60) ** -0.0755148492);
-    const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.517731 * Math.log(t - 10) - 305.044793;
-    return [clamp(r), clamp(g), clamp(b)];
+  function xyToRgb([x, y]) {
+    if (!y) return [255, 255, 255];
+    const Y = 1, X = (Y / y) * x, Z = (Y / y) * (1 - x - y);
+    let r = X * 1.656492 - Y * 0.354851 - Z * 0.255038;
+    let g = -X * 0.707196 + Y * 1.655397 + Z * 0.036152;
+    let b = X * 0.051713 - Y * 0.121364 + Z * 1.01153;
+    const m = Math.max(r, g, b, 1);
+    const gamma = (u) => (u <= 0.0031308 ? 12.92 * u : 1.055 * (u ** (1 / 2.4)) - 0.055);
+    return [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(gamma(Math.max(0, v / m)) * 255))));
   }
 
-  // Opens Hue-Lite's 2D colour & warmth picker directly for any light or room bar,
-  // replacing Home Assistant's default card so Gamut C boost applies on Hue bulbs.
-  function openLightPicker(hass, lights, title) {
-    if (!lights?.length) return;
-    const on = lights.map((id) => hass.states[id]).filter((s) => s?.state === "on");
-    const rgbs = on.map((s) => s.attributes.rgb_color).filter(Array.isArray);
-    const rgb = rgbs.length ? average(rgbs).map(Math.round) : [255, 170, 90];
+  function synthesizeGroupState(hass, lights, title) {
+    const states = lights.map((id) => hass.states[id]).filter(Boolean);
+    const on = states.filter((s) => s.state === "on");
+    const unavailable = states.length > 0 && states.every((s) => s.state === "unavailable");
+    const colour = mayShowColour(hass, lights);
+    const rawModes = states.flatMap((s) => s.attributes.supported_color_modes || []);
+    const hasTemp = rawModes.length === 0 || rawModes.includes("color_temp");
+    const hasBrightness = rawModes.length === 0 || rawModes.some((m) => m !== "onoff");
     const bs = on.map((s) => s.attributes.brightness).filter((v) => typeof v === "number");
-    const brightness = bs.length ? Math.max(1, Math.min(100, Math.round((bs.reduce((a, x) => a + x, 0) / bs.length / 255) * 100))) : 70;
-    const areas = [...new Set(lights.map((l) => areaOf(hass, hass.entities?.[l] || { entity_id: l })).filter(Boolean))];
-    const layouts = areas.length === 1 ? areas : [];
-    const editor = document.createElement("hue-lite-scene-editor");
-    document.body.appendChild(editor);
-    editor.open(hass, null, { name: "", icon: "mdi:palette", drift_minutes: 3, colours: [{ rgb, brightness }] }, { layouts, dimmers: [] }, lights, { picker: true, title });
+    const brightness = hasBrightness && on.length
+      ? (bs.length ? Math.max(1, Math.min(255, Math.round(bs.reduce((a, b) => a + b, 0) / bs.length))) : 255) : undefined;
+    const supported_color_modes = colour
+      ? ["rgb", ...(hasTemp ? ["color_temp"] : [])]
+      : hasTemp ? ["color_temp"] : hasBrightness ? ["brightness"] : ["onoff"];
+    const minK = states.map((s) => s.attributes.min_color_temp_kelvin).filter(Number.isFinite);
+    const maxK = states.map((s) => s.attributes.max_color_temp_kelvin).filter(Number.isFinite);
+    const min_color_temp_kelvin = minK.length ? Math.min(...minK) : 2000;
+    const max_color_temp_kelvin = maxK.length ? Math.max(...maxK) : 6500;
+    const rgbs = on.map((s) => s.attributes.rgb_color).filter(Array.isArray);
+    const rgb_color = rgbs.length ? average(rgbs).map(Math.round) : undefined;
+    const hs_color = rgb_color ? rgbToHs(rgb_color) : undefined;
+    const kelvins = on.map((s) => s.attributes.color_temp_kelvin).filter(Number.isFinite);
+    const color_temp_kelvin = kelvins.length ? Math.round(kelvins.reduce((a, b) => a + b, 0) / kelvins.length)
+      : Math.max(min_color_temp_kelvin, Math.min(max_color_temp_kelvin, 3000));
+    const onlyTempOn = on.length > 0 && on.every((s) => s.attributes.color_mode === "color_temp");
+    const color_mode = onlyTempOn && hasTemp ? "color_temp" : colour ? "rgb" : hasTemp ? "color_temp" : hasBrightness ? "brightness" : "onoff";
+    return {
+      entity_id: lights[0] || "light.hue_lite_group",
+      state: unavailable ? "unavailable" : on.length ? "on" : "off",
+      attributes: {
+        friendly_name: title,
+        brightness,
+        color_mode,
+        rgb_color,
+        hs_color,
+        color_temp_kelvin,
+        min_color_temp_kelvin,
+        max_color_temp_kelvin,
+        min_mireds: Math.round(1000000 / max_color_temp_kelvin),
+        max_mireds: Math.round(1000000 / min_color_temp_kelvin),
+        supported_color_modes,
+        supported_features: 0,
+      },
+      last_changed: "",
+      last_updated: "",
+      context: { id: "", parent_id: null, user_id: null },
+    };
+  }
+
+  // Opens Home Assistant's native light controls (<more-info-light>) for a
+  // room, label group, or Whole home bar, sending colour changes through Hue-Lite
+  // (for Hue Gamut C saturation boost and white-bulb conversion) and warmth
+  // changes as true Kelvin across every bulb in the group.
+  async function openGroupMoreInfo(bar, lights, title) {
+    if (!lights?.length || !bar._hass || bar._openingGroupDialog) return;
+    bar._openingGroupDialog = true;
+    try {
+      if (!customElements.get("more-info-light")) {
+        const helpers = await window.loadCardHelpers?.().catch(() => null);
+        if (helpers?.importMoreInfoControl) {
+          await Promise.resolve(helpers.importMoreInfoControl("light")).catch(() => {});
+          await Promise.race([customElements.whenDefined("more-info-light"), new Promise((r) => setTimeout(r, 3000))]);
+        }
+      }
+      const host = document.createElement("div");
+      const root = host.attachShadow({ mode: "open" });
+      root.innerHTML = `
+        <style>
+          ${FOCUS_CSS}
+          dialog { border: none; border-radius: var(--ha-dialog-border-radius, 28px); padding: 0; box-sizing: border-box;
+                   width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+                   background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color);
+                   font-family: var(--paper-font-body1_-_font-family, inherit); }
+          dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+          .sheet { padding: 20px 24px 24px; }
+          header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+          h2 { flex: 1; margin: 0; font-size: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          button { border: none; background: none; font: inherit; cursor: pointer; color: var(--secondary-text-color);
+                   width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+          button:hover { background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.08); }
+          .fallback { font-size: 13px; color: var(--secondary-text-color); margin: 8px 0 0; line-height: 18px; }
+        </style>
+        <dialog>
+          <div class="sheet">
+            <header><h2></h2><button class="close" aria-label="Close"><ha-icon icon="mdi:close"></ha-icon></button></header>
+            <div class="mount"></div>
+          </div>
+        </dialog>`;
+      root.querySelector("h2").textContent = title;
+      const dialog = root.querySelector("dialog");
+      const mount = root.querySelector(".mount");
+      let previewed = false;
+      const currentPct = () => {
+        const b = synthesizeGroupState(bar._hass, lights, title).attributes.brightness;
+        return typeof b === "number" ? Math.max(1, Math.min(100, Math.round((b / 255) * 100))) : 100;
+      };
+      const proxyHass = () => Object.assign(Object.create(bar._hass), bar._hass, {
+        callService: async (domain, service, data = {}, target) => {
+          if (domain !== "light") return bar._hass.callService(domain, service, data, target);
+          if (service === "turn_off") return bar._hass.callService("light", "turn_off", {}, { entity_id: lights });
+          if (service === "toggle") {
+            const anyOn = lights.some((id) => bar._hass.states[id]?.state === "on");
+            return bar._hass.callService("light", anyOn ? "turn_off" : "turn_on", {}, { entity_id: lights });
+          }
+          if (service === "turn_on") {
+            const brightness = data.brightness_pct != null ? Math.max(1, Math.min(100, Math.round(data.brightness_pct)))
+              : data.brightness != null ? Math.max(1, Math.min(100, Math.round((data.brightness / 255) * 100))) : null;
+            if (data.rgb_color || data.hs_color || data.xy_color) {
+              const rgb = data.rgb_color ? data.rgb_color.map((v) => Math.max(0, Math.min(255, Math.round(v))))
+                : data.hs_color ? hsToRgb(data.hs_color[0], data.hs_color[1]) : xyToRgb(data.xy_color);
+              previewed = true;
+              return bar._hass.callWS({ type: `${DOMAIN}/preview_scene`, lights, colours: [{ rgb, brightness: brightness ?? currentPct() }] });
+            }
+            if (data.color_temp_kelvin != null || data.color_temp != null) {
+              const kelvin = Math.max(2000, Math.min(6500, Math.round(data.color_temp_kelvin ?? 1000000 / data.color_temp)));
+              previewed = true;
+              return bar._hass.callWS({
+                type: `${DOMAIN}/preview_scene`,
+                lights,
+                kelvin,
+                colours: [{ rgb: [255, 180, 100], brightness: brightness ?? currentPct() }],
+              });
+            }
+            if (brightness !== null) return bar._hass.callService(DOMAIN, "set_brightness", { brightness_pct: brightness }, { entity_id: lights });
+            return bar._hass.callService("light", "turn_on", {}, { entity_id: lights });
+          }
+          return bar._hass.callService(domain, service, data, target);
+        },
+      });
+      let control = null;
+      if (customElements.get("more-info-light")) {
+        control = document.createElement("more-info-light");
+        mount.appendChild(control);
+      } else {
+        const note = document.createElement("p");
+        note.className = "fallback";
+        note.textContent = "Home Assistant's light controls aren't available yet.";
+        mount.appendChild(note);
+      }
+      const sync = () => {
+        if (!control || !bar._hass) return;
+        control.hass = proxyHass();
+        control.stateObj = synthesizeGroupState(bar._hass, lights, title);
+      };
+      bar._syncGroupDialog = sync;
+      sync();
+      onActivate(root.querySelector(".close"), () => dialog.close());
+      dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
+      dialog.addEventListener("close", () => {
+        if (bar._syncGroupDialog === sync) bar._syncGroupDialog = null;
+        if (previewed && bar._hass) {
+          bar._hass.callWS({ type: `${DOMAIN}/end_preview`, lights, restore: false }).catch(() => {});
+        }
+        host.remove();
+      });
+      document.body.appendChild(host);
+      dialog.showModal();
+    } finally {
+      bar._openingGroupDialog = false;
+    }
   }
 
   // Opens the scene editor for a tile's config: one of your own scenes to
@@ -2319,22 +2476,17 @@
     editor.open(hass, id, scene, id ? null : show, lights);
   }
 
-  // A 2D Gamut-C colour & warmth studio for both tuning live lights/rooms
-  // (holding any bar) and building 1–8 colour custom scenes. Colours sent
-  // here are automatically pushed to Hue's Gamut C on Philips Hue colour
-  // bulbs (`richer_xy`).
+  // The dialog for making or changing one of your own scenes: a name, an
+  // icon, and one to eight colours each with its own brightness, drifting
+  // between them (with more than one). Vivid colours expand to Hue's gamut C
+  // on Philips Hue colour bulbs.
   class HueLiteSceneEditor extends HTMLElement {
-    open(hass, id, scene, show, lights, opts = {}) {
+    open(hass, id, scene, show, lights) {
       this._hass = hass;
       this._id = id;
       this._show = show;
       this._lights = lights?.length ? lights : null;
-      this._picker = Boolean(opts.picker);
-      this._title = opts.title || "";
-      this._trying = this._picker;
-      this._selected = 0;
-      this._pmode = "colour";
-      this._kelvin = 3000;
+      this._trying = false;
       this._value = { name: scene.name, icon: scene.icon };
       this._drift = scene.drift_minutes || 3;
       const colours = scene.colours?.length ? scene.colours : [{ rgb: [255, 170, 90], brightness: 70 }];
@@ -2343,56 +2495,30 @@
       root.innerHTML = `
         <style>
           ${FOCUS_CSS}
-          ${DRAG_CSS}
-          ${SLIDER_CSS}
           dialog { border: none; border-radius: var(--ha-dialog-border-radius, 24px); padding: 24px; box-sizing: border-box;
                    width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
                    background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color);
                    font-family: var(--paper-font-body1_-_font-family, inherit); }
           dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
-          header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
-          h2 { flex: 1; margin: 0; font-size: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+          h2 { margin: 0; font-size: 20px; font-weight: 500; }
           .swatch { width: 40px; height: 40px; border-radius: 50%; background: var(--swatch); flex: none; }
-          .label { font-size: 13px; font-weight: 500; color: var(--secondary-text-color); margin: 14px 0 6px; }
+          .label { font-size: 13px; font-weight: 500; color: var(--secondary-text-color); margin: 16px 0 6px; }
+          .colours { display: grid; gap: 8px; }
           .row { display: flex; align-items: center; gap: 8px; height: 40px; }
-          .value { width: 48px; font-size: 13px; color: var(--secondary-text-color); text-align: right; flex: none; font-variant-numeric: tabular-nums; }
+          input[type="color"] { width: 40px; height: 32px; padding: 0; border: none; background: none; cursor: pointer; flex: none; }
+          input[type="range"] { flex: 1; min-width: 0; accent-color: var(--primary-color); }
+          .value { width: 48px; font-size: 13px; color: var(--secondary-text-color); text-align: right; flex: none; }
           button { border: none; background: none; font: inherit; font-size: 14px; cursor: pointer; color: var(--primary-color);
                    display: inline-flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 18px; --mdc-icon-size: 20px; }
           button:hover { background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.06); }
+          .more { margin-top: 4px; }
           [hidden] { display: none !important; }
           button:disabled { opacity: 0.5; cursor: default; }
-          .nodes { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
-          .node { width: 42px; height: 42px; padding: 0; border-radius: 50%; position: relative; justify-content: center; font-size: 11px; font-weight: 700;
-                  color: rgba(0, 0, 0, 0.78); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); flex: none; }
-          .node.selected { outline: 2.5px solid var(--primary-color); outline-offset: 2px; transform: scale(1.06); }
-          .node-pct { position: absolute; bottom: -6px; padding: 0 4px; border-radius: 999px; font-size: 9.5px; font-weight: 600;
-                      background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color);
-                      border: 1px solid var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.2)); line-height: 14px; }
-          .add-node { width: 42px; height: 42px; padding: 0; border-radius: 50%; justify-content: center;
-                      border: 2px dashed var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.2)); color: var(--secondary-text-color); }
-          .tuner { padding: 12px; border-radius: 16px; background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.04); }
-          .tuner-head { display: flex; align-items: center; gap: 8px; }
-          .tuner-title { flex: 1; font-size: 13px; font-weight: 500; }
-          .seg { display: inline-flex; padding: 2px; border-radius: 999px; background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.07); }
-          .seg button { font-size: 12px; padding: 4px 10px; border-radius: 999px; color: var(--secondary-text-color); }
-          .seg button.active { background: var(--primary-color); color: var(--text-primary-color, #fff); }
-          .canvas-2d { position: relative; height: 112px; border-radius: 12px; margin: 10px 0 8px; cursor: crosshair; touch-action: none; overflow: hidden;
-                       background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.94)),
-                                   linear-gradient(to right, #ff3b30, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30); }
-          .canvas-2d.white { background: linear-gradient(to right, #ff781f 0%, #ffb46b 42%, #ffeed9 70%, #e8f3ff 100%); }
-          .pin { position: absolute; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
-          .pin.other { width: 14px; height: 14px; border: 1.5px solid #fff; background: rgba(0, 0, 0, 0.45); color: #fff;
-                       font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
-          .pin.selected { width: 22px; height: 22px; border: 2.5px solid #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45); }
-          input[type="color"] { -webkit-appearance: none; appearance: none; width: 26px; height: 26px; padding: 0; border-radius: 50%;
-                                border: 1.5px solid var(--divider-color, rgba(0, 0, 0, 0.2)); background: none; cursor: pointer; flex: none; overflow: hidden; }
-          input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
-          input[type="color"]::-webkit-color-swatch { border: none; border-radius: 50%; }
-          .note-hint { font-size: 11.5px; color: var(--secondary-text-color); margin-top: 6px; line-height: 15px; }
           .try { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; cursor: pointer; }
           .try input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary-color); }
           .try span { font-size: 12px; color: var(--secondary-text-color); }
-          .remove, .info { padding: 6px; color: var(--secondary-text-color); }
+          .remove { padding: 6px; color: var(--secondary-text-color); }
           .error { color: var(--error-color, #db4437); font-size: 13px; min-height: 18px; margin-top: 8px; }
           .actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; }
           .actions .space { flex: 1; }
@@ -2401,110 +2527,33 @@
           .save:hover { background: var(--primary-color); filter: brightness(1.08); }
         </style>
         <dialog>
-          <header>
-            <div class="swatch"></div><h2></h2>
-            <button class="info" title="Device settings &amp; history"><ha-icon icon="mdi:information-outline"></ha-icon></button>
-          </header>
+          <header><div class="swatch"></div><h2></h2></header>
           <ha-form></ha-form>
-          <div class="nodes-wrap">
-            <div class="label">Colours · drag to reorder</div>
-            <div class="nodes"></div>
-          </div>
-          <div class="tuner">
-            <div class="tuner-head">
-              <span class="tuner-title"></span>
-              <input class="hex" type="color" title="Pick exact RGB / hex">
-              <button class="remove" title="Remove this colour"><ha-icon icon="mdi:close"></ha-icon></button>
-              <div class="seg">
-                <button class="mode-btn active" data-mode="colour">Colour</button>
-                <button class="mode-btn" data-mode="white">White</button>
-              </div>
-            </div>
-            <div class="canvas-2d"></div>
-            <div class="row">
-              <input class="node-bright" type="range" min="1" max="100" step="1" aria-label="Brightness">
-              <span class="value node-bright-val"></span>
-            </div>
-          </div>
-          <div class="note-hint">Vivid colours expand to Gamut C on Philips Hue bulbs · Colour #1 sets white bulbs</div>
-          <div class="all-wrap">
-            <div class="label">Scale all</div>
-            <div class="row"><input class="all" type="range" min="1" max="100" step="1" aria-label="Brightness of every colour" style="--fill: 150, 150, 150"><span class="value all-value"></span></div>
-          </div>
+          <div class="label">Colours</div>
+          <div class="colours"></div>
+          <button class="more"><ha-icon icon="mdi:plus"></ha-icon><span>Add a colour</span></button>
+          <div class="label">Brightness</div>
+          <div class="row"><input class="all" type="range" min="1" max="100" step="1" aria-label="Brightness of every colour"><span class="value all-value"></span></div>
           <div class="drift">
             <div class="label">Drift between them</div>
-            <div class="row"><input type="range" min="0" max="${DRIFT_STEPS.length - 1}" step="1" aria-label="Minutes per step" style="--fill: var(--rgb-primary-color, 3, 169, 244)"><span class="value"></span></div>
+            <div class="row"><input type="range" min="0" max="${DRIFT_STEPS.length - 1}" step="1" aria-label="Minutes per step"><span class="value"></span></div>
           </div>
           <label class="try"><input type="checkbox">Try on the lights<span>· they leave their scene</span></label>
           <div class="error" role="alert"></div>
           <div class="actions">
-            <button class="delete"></button><button class="to-scene">Save as scene…</button><span class="space"></span>
-            <button class="cancel">Cancel</button><button class="save"></button>
+            <button class="delete"></button><span class="space"></span>
+            <button class="cancel">Cancel</button><button class="save">Save</button>
           </div>
         </dialog>`;
       const $ = (sel) => root.querySelector(sel);
       this._dialog = $("dialog");
+      $("h2").textContent = id ? "Change scene" : "New scene";
       const form = $("ha-form");
       form.hass = hass;
       form.schema = [{ name: "name", required: true, selector: { text: {} } }, { name: "icon", selector: { icon: {} } }];
       form.computeLabel = (field) => ({ name: "Name", icon: "Icon" })[field.name];
       form.data = this._value;
       form.addEventListener("value-changed", (ev) => { this._value = { ...this._value, ...ev.detail.value }; form.data = this._value; });
-
-      onActivate($(".info"), () => {
-        const entityId = this._lights?.[0];
-        this._dialog.close();
-        if (entityId) {
-          this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
-        }
-      });
-
-      this._nodeSorter = sortable(
-        $(".nodes"),
-        () => [...root.querySelectorAll(".node[data-id]")],
-        () => !this._picker && this._colours.length > 1,
-        (order) => {
-          const picked = this._colours[this._selected];
-          this._colours = order.map((idx) => this._colours[Number(idx)]);
-          this._selected = Math.max(0, this._colours.indexOf(picked));
-          this._syncNodes();
-        },
-      );
-
-      for (const b of root.querySelectorAll(".mode-btn")) {
-        onActivate(b, () => { this._pmode = b.dataset.mode; this._showValues(); });
-      }
-      const canvas = $(".canvas-2d");
-      const pickAt = (ev) => {
-        const r = canvas.getBoundingClientRect();
-        const x = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
-        const y = Math.max(0.02, Math.min(0.98, (ev.clientY - r.top) / r.height));
-        const cur = this._colours[this._selected];
-        if (this._pmode === "white") {
-          this._kelvin = Math.round(2000 + x * 4500);
-          cur.rgb = kelvinToRgb(this._kelvin);
-        } else {
-          cur.rgb = hsToRgb(x, Math.max(0.08, 1 - y * 0.92));
-        }
-        this._showValues();
-      };
-      canvas.addEventListener("pointerdown", (ev) => { pickAt(ev); try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ok */ } });
-      canvas.addEventListener("pointermove", (ev) => { if (ev.buttons) pickAt(ev); });
-
-      $(".hex").addEventListener("input", (ev) => {
-        this._colours[this._selected].rgb = rgbOf(ev.target.value);
-        this._showValues();
-      });
-      $(".node-bright").addEventListener("input", (ev) => {
-        this._colours[this._selected].brightness = Number(ev.target.value);
-        this._showValues();
-      });
-      onActivate($(".remove"), () => {
-        if (this._colours.length <= 1) return;
-        this._colours.splice(this._selected, 1);
-        this._selected = Math.min(this._selected, this._colours.length - 1);
-        this._syncNodes();
-      });
 
       const drift = $(".drift input");
       drift.value = nearestStep(this._drift);
@@ -2521,37 +2570,26 @@
       });
       all.addEventListener("change", () => { this._scaling = null; });
 
-      const removeScene = $(".delete");
-      removeScene.textContent = "Delete";
-      onActivate(removeScene, () => {
-        if (removeScene.textContent === "Delete") removeScene.textContent = "Tap again to delete";
+      onActivate($(".more"), () => {
+        const last = this._colours.at(-1);
+        this._colours.push({ rgb: [...last.rgb], brightness: last.brightness });
+        this._rows();
+      });
+      const remove = $(".delete");
+      remove.hidden = !id;
+      remove.textContent = "Delete";
+      onActivate(remove, () => {
+        if (remove.textContent === "Delete") remove.textContent = "Tap again to delete";
         else this._send({ type: `${DOMAIN}/delete_scene`, scene: id });
       });
-
-      onActivate($(".to-scene"), () => {
-        this._picker = false;
-        this._trying = true;
-        $(".try input").checked = true;
-        this._syncMode();
-        this._syncNodes();
-      });
-
+      $(".try").hidden = !this._lights;
       $(".try input").addEventListener("change", (ev) => {
         this._trying = ev.target.checked;
         this._try();
       });
-
       onActivate($(".cancel"), () => { if (this._mayDiscard()) this._dialog.close(); });
       this._dialog.addEventListener("cancel", (ev) => { if (!this._mayDiscard()) ev.preventDefault(); });
-      onActivate($(".save"), () => {
-        if (this._picker) {
-          this._saved = true;
-          this._sendPreviewNow();
-          this._dialog.close();
-        } else {
-          this._save();
-        }
-      });
+      onActivate($(".save"), () => this._save());
       this._dialog.addEventListener("close", () => {
         clearTimeout(this._trial);
         if (this._previewed) {
@@ -2560,26 +2598,9 @@
         }
         this.remove();
       });
-      this._syncMode();
-      this._syncNodes();
+      this._rows();
       this._opened = this._snapshot();
       this._dialog.showModal();
-    }
-
-    _syncMode() {
-      const root = this.shadowRoot;
-      const p = this._picker;
-      root.querySelector("h2").textContent = p ? this._title : this._id ? "Change scene" : "New scene";
-      root.querySelector(".info").hidden = !p || this._lights?.length !== 1;
-      root.querySelector("ha-form").hidden = p;
-      root.querySelector(".nodes-wrap").hidden = p;
-      root.querySelector(".all-wrap").hidden = p;
-      root.querySelector(".try").hidden = p || !this._lights;
-      root.querySelector(".delete").hidden = p || !this._id;
-      root.querySelector(".to-scene").hidden = !p;
-      root.querySelector(".save").textContent = p ? "Done" : "Save";
-      root.querySelector(".drift").hidden = p || this._colours.length === 1;
-      this._nodeSorter.sync();
     }
 
     _snapshot() {
@@ -2587,101 +2608,50 @@
     }
 
     _mayDiscard() {
-      return this._picker || this._snapshot() === this._opened || window.confirm("Discard your changes to this scene?");
+      return this._snapshot() === this._opened || window.confirm("Discard your changes to this scene?");
     }
 
-    _syncNodes() {
-      const nodes = this.shadowRoot.querySelector(".nodes");
-      nodes.replaceChildren();
+    _rows() {
+      const container = this.shadowRoot.querySelector(".colours");
+      container.replaceChildren();
       this._colours.forEach((colour, i) => {
-        const b = document.createElement("button");
-        b.className = `node draggable ${i === this._selected ? "selected" : ""}`;
-        b.dataset.id = String(i);
-        b.style.background = `rgb(${colour.rgb})`;
-        b.setAttribute("aria-label", `Colour ${i + 1}`);
-        b.innerHTML = `#${i + 1}<span class="node-pct">${colour.brightness}%</span>`;
-        onActivate(b, () => { this._selected = Math.max(0, this._colours.indexOf(colour)); this._syncNodes(); });
-        nodes.appendChild(b);
+        const row = document.createElement("div");
+        row.className = "row";
+        row.innerHTML = `<input type="color"><input type="range" min="1" max="100" step="1"><span class="value"></span>
+          <button class="remove"><ha-icon icon="mdi:close"></ha-icon></button>`;
+        const [picker, slider] = row.querySelectorAll("input");
+        picker.value = hex(colour.rgb);
+        picker.setAttribute("aria-label", `Colour ${i + 1}`);
+        picker.addEventListener("input", () => { colour.rgb = rgbOf(picker.value); this._showValues(); });
+        slider.setAttribute("aria-label", `Brightness of colour ${i + 1}`);
+        slider.addEventListener("input", () => { colour.brightness = Number(slider.value); this._showValues(); });
+        const remove = row.querySelector(".remove");
+        remove.setAttribute("aria-label", `Remove colour ${i + 1}`);
+        remove.hidden = this._colours.length === 1;
+        onActivate(remove, () => { this._colours.splice(i, 1); this._rows(); });
+        container.appendChild(row);
       });
-      if (this._colours.length < 8) {
-        const add = document.createElement("button");
-        add.className = "add-node";
-        add.title = "Add a colour";
-        add.innerHTML = `<ha-icon icon="mdi:plus"></ha-icon>`;
-        onActivate(add, () => {
-          const cur = this._colours[this._selected];
-          this._colours.push({ rgb: [...cur.rgb], brightness: cur.brightness });
-          this._selected = this._colours.length - 1;
-          this._syncNodes();
-        });
-        nodes.appendChild(add);
-      }
-      this._nodeSorter.sync();
+      this.shadowRoot.querySelector(".more").hidden = this._colours.length >= 8;
       this._showValues();
     }
 
     _showValues() {
       const root = this.shadowRoot;
       for (const [name, value] of Object.entries(sceneLook(this._colours.map((c) => c.rgb)))) this._dialog.style.setProperty(name, value);
-      const cur = this._colours[this._selected];
-      root.querySelectorAll(".node[data-id]").forEach((el, i) => {
-        const c = this._colours[i];
-        el.classList.toggle("selected", i === this._selected);
-        el.style.background = `rgb(${c.rgb})`;
-        el.querySelector(".node-pct").textContent = `${c.brightness}%`;
+      root.querySelectorAll(".colours .row").forEach((row, i) => {
+        const { rgb, brightness } = this._colours[i];
+        const slider = row.querySelector('input[type="range"]');
+        slider.value = brightness;
+        slider.style.accentColor = hex(shownColour(rgb));
+        row.querySelector(".value").textContent = `${brightness}%`;
       });
-      root.querySelector(".tuner-title").textContent = this._pmode === "white"
-        ? `White · ${this._kelvin} K`
-        : this._picker ? "Colour" : `Colour #${this._selected + 1} of ${this._colours.length}`;
-      root.querySelector(".hex").value = hex(cur.rgb);
-      root.querySelector(".remove").hidden = this._picker || this._colours.length === 1;
-      for (const b of root.querySelectorAll(".mode-btn")) b.classList.toggle("active", b.dataset.mode === this._pmode);
-
-      const canvas = root.querySelector(".canvas-2d");
-      canvas.classList.toggle("white", this._pmode === "white");
-      canvas.replaceChildren();
-      this._colours.forEach((c, i) => {
-        if ((this._picker || this._pmode === "white") && i !== this._selected) return;
-        const [h, s] = rgbToHs(c.rgb);
-        const pin = document.createElement("div");
-        pin.className = `pin ${i === this._selected ? "selected" : "other"}`;
-        if (this._pmode === "white") {
-          pin.style.left = `${((this._kelvin - 2000) / 4500) * 100}%`;
-          pin.style.top = "50%";
-        } else {
-          pin.style.left = `${h * 100}%`;
-          pin.style.top = `${Math.max(2, Math.min(98, (1 - (s - 0.08) / 0.92) * 100))}%`;
-        }
-        if (i === this._selected) pin.style.background = `rgb(${c.rgb})`;
-        else pin.textContent = String(i + 1);
-        canvas.appendChild(pin);
-      });
-
-      const slider = root.querySelector(".node-bright");
-      slider.value = cur.brightness;
-      slider.style.setProperty("--fill", shownColour(cur.rgb).join(", "));
-      slider.style.setProperty("--pct", `${cur.brightness}%`);
-      root.querySelector(".node-bright-val").textContent = `${cur.brightness}%`;
-
       const top = Math.max(...this._colours.map((c) => c.brightness));
       const all = root.querySelector(".all");
       if (!this._scaling) all.value = top;
-      all.style.setProperty("--pct", `${this._scaling ? all.value : top}%`);
       root.querySelector(".all-value").textContent = `${this._scaling ? all.value : top}%`;
-      root.querySelector(".drift").hidden = this._picker || this._colours.length === 1;
-      const drift = root.querySelector(".drift input");
-      drift.style.setProperty("--pct", `${(Number(drift.value) / (DRIFT_STEPS.length - 1)) * 100}%`);
+      root.querySelector(".drift").hidden = this._colours.length === 1;
       root.querySelector(".drift .value").textContent = `${this._drift} min`;
       this._try();
-    }
-
-    _sendPreviewNow() {
-      const colours = JSON.stringify(this._colours);
-      if (!this._lights || colours === this._tried) return;
-      this._tried = colours;
-      this._previewed = true;
-      this._hass.callWS({ type: `${DOMAIN}/preview_scene`, lights: this._lights, colours: this._colours })
-        .catch((err) => toast(`Couldn't try the colours on the lights: ${err?.message || err?.code || err}`));
     }
 
     // While trying them on the lights, shows the colours there once they've
@@ -2693,7 +2663,14 @@
         if (!this._trying) this._tried = null;
         return;
       }
-      this._trial = setTimeout(() => this._sendPreviewNow(), this._picker ? 150 : 300);
+      const colours = JSON.stringify(this._colours);
+      if (colours === this._tried) return;
+      this._trial = setTimeout(() => {
+        this._tried = colours;
+        this._previewed = true;
+        this._hass.callWS({ type: `${DOMAIN}/preview_scene`, lights: this._lights, colours: this._colours })
+          .catch((err) => toast(`Couldn't try the colours on the lights: ${err?.message || err?.code || err}`));
+      }, 300);
     }
 
     _save() {

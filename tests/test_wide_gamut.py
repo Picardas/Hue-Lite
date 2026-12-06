@@ -9,11 +9,12 @@ import pytest
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util import color as color_util
 
 from custom_components.hue_lite import dashboard
 from custom_components.hue_lite.const import DOMAIN
 from custom_components.hue_lite.engine import HueLite
-from custom_components.hue_lite.timeline import PALETTES, PRESETS, richer_xy
+from custom_components.hue_lite.timeline import PALETTES, PRESETS, kelvin_for, richer_xy
 
 from .conftest import Home, action, add_device, add_light, settle, ws
 from .test_child_devices import strip
@@ -174,15 +175,42 @@ async def test_presets_stay_the_same_and_vivid_custom_colours_boost_on_hue(hass:
     await action(hass, "apply_preset", {"preset": mint_id, "entity_id": [hue, ikea]})
     assert sent(home) == {hue: richer_xy(mint), ikea: mint}
 
+    white = bulb(hass, "c_white", HUE, model_id="LTW010", modes=("color_temp",))
     home.turn_on.clear()
     ws(
         hass,
         dashboard.websocket_preview_scene,
         {
             "type": f"{DOMAIN}/preview_scene",
-            "lights": [hue, ikea],
+            "lights": [hue, ikea, white],
             "colours": [{"rgb": [71, 255, 163], "brightness": 70}],
         },
     )
     await settle(hass)
     assert sent(home) == {hue: richer_xy(mint), ikea: mint}
+    assert [(c.data["entity_id"], c.data["color_temp_kelvin"]) for c in home.turn_on if "color_temp_kelvin" in c.data] == [
+        ([white], kelvin_for(mint))
+    ]
+
+    # When picking a white temperature, colour+temp bulbs use their white LEDs
+    # while xy-only strips follow the temperature's own xy rather than the placeholder RGB.
+    xy_only = bulb(hass, "d_xy_only", "IKEA of Sweden", modes=("xy",))
+    home.turn_on.clear()
+    ws(
+        hass,
+        dashboard.websocket_preview_scene,
+        {
+            "type": f"{DOMAIN}/preview_scene",
+            "lights": [hue, ikea, white, xy_only],
+            "kelvin": 6500,
+            "colours": [{"rgb": [255, 180, 100], "brightness": 70}],
+        },
+    )
+    await settle(hass)
+    cool_xy = tuple(round(v, 4) for v in color_util.color_hs_to_xy(*color_util.color_temperature_to_hs(6500)))
+    assert sent(home) == {xy_only: cool_xy}
+    assert {light: c.data["color_temp_kelvin"] for c in home.turn_on if "color_temp_kelvin" in c.data for light in c.data["entity_id"]} == {
+        hue: 6500,
+        ikea: 6500,
+        white: 6500,
+    }
