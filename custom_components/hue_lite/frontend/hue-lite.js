@@ -75,11 +75,12 @@
 
   // ---- Registry helpers ----------------------------------------------------
 
-  // Each light's area as Hue-Lite says (a child device's can be its
-  // parent's), from the latest `hue_lite/config`.
+  // Each light's area and the non-excluded lights, from the latest `hue_lite/config`.
   let lightAreas = {};
-  function rememberAreas(setup) {
+  let knownLights = null;
+  function rememberSetup(setup) {
     if (setup?.areas) lightAreas = setup.areas;
+    if (setup?.lights) knownLights = new Set(setup.lights);
     return setup;
   }
 
@@ -365,7 +366,7 @@
 
   class HueLiteStrategy extends HTMLElement {
     static async generate(config, hass) {
-      const setup = rememberAreas(await hass.callWS({ type: `${DOMAIN}/config` }).catch(() => null));
+      const setup = rememberSetup(await hass.callWS({ type: `${DOMAIN}/config` }).catch(() => null));
       if (!setup) {
         // While Home Assistant's starting, Hue-Lite may not be set up yet.
         // Home Assistant builds the dashboard again once it's started, by
@@ -2716,7 +2717,7 @@
   // Hue-Lite's setup, asked for once per page (again if that failed).
   let setupAsked = null;
   function loadSetup(hass) {
-    setupAsked = setupAsked || hass.callWS({ type: `${DOMAIN}/config` }).then(rememberAreas).catch((err) => {
+    setupAsked = setupAsked || hass.callWS({ type: `${DOMAIN}/config` }).then(rememberSetup).catch((err) => {
       setupAsked = null;
       throw err;
     });
@@ -2903,7 +2904,7 @@
     // Hue-Lite's set up: keep asking for a while.
     let setup = null;
     for (let i = 0; i < 20 && !setup; i++) {
-      setup = await hass.callWS({ type: `${DOMAIN}/config` }).catch(() => null);
+      setup = rememberSetup(await hass.callWS({ type: `${DOMAIN}/config` }).catch(() => null));
       if (!setup) await new Promise((r) => setTimeout(r, 15000));
     }
     if (!setup?.add_dashboard) return;
@@ -2928,9 +2929,101 @@
     }
   }
 
+  // Brightness-only light.turn_on calls from Home Assistant sliders
+  // (Overview, tile cards, more-info) on Hue-Lite lights go through
+  // hue_lite.set_brightness, falling back to light.turn_on if Hue-Lite is unloaded.
+  const ALLOWED_BRIGHTNESS_KEYS = new Set(["entity_id", "brightness", "brightness_pct"]);
+  const toIds = (v) => (typeof v === "string" ? [v] : Array.isArray(v) ? v : null);
+
+  function brightnessRedirect(hass, serviceData, target) {
+    if (
+      !knownLights || !hass?.services?.[DOMAIN]?.set_brightness
+      || !serviceData || typeof serviceData !== "object" || Array.isArray(serviceData)
+      || typeof serviceData.brightness_pct === "boolean" || typeof serviceData.brightness === "boolean"
+    ) return null;
+    const keys = Object.keys(serviceData).filter((k) => serviceData[k] !== undefined);
+    const pctRaw = serviceData.brightness_pct != null ? Number(serviceData.brightness_pct) : null;
+    const briRaw = serviceData.brightness != null ? Number(serviceData.brightness) : null;
+    const valid = (pctRaw !== null || briRaw !== null)
+      && (pctRaw === null || (Number.isFinite(pctRaw) && pctRaw > 0))
+      && (briRaw === null || (Number.isFinite(briRaw) && briRaw > 0));
+    const targetKeys = target && typeof target === "object"
+      ? Object.keys(target).filter((k) => target[k] !== undefined) : [];
+    const tIds = target?.entity_id !== undefined ? toIds(target.entity_id) : null;
+    const dIds = serviceData.entity_id !== undefined ? toIds(serviceData.entity_id) : null;
+    const ids = tIds || dIds;
+    const sameTarget = !tIds || !dIds || (tIds.length === dIds.length && tIds.every((id, i) => id === dIds[i]));
+    if (
+      !valid || !keys.every((k) => ALLOWED_BRIGHTNESS_KEYS.has(k))
+      || (serviceData.entity_id !== undefined && !dIds)
+      || !targetKeys.every((k) => k === "entity_id") || !sameTarget
+      || !ids?.length || !ids.every((id) => typeof id === "string" && knownLights.has(id))
+    ) return null;
+    const pct = pctRaw !== null
+      ? Math.max(1, Math.min(100, Math.round(pctRaw)))
+      : Math.max(1, Math.min(100, Math.round((briRaw / 255) * 100)));
+    return { pct, ids };
+  }
+
+  function isUnloadedError(err) {
+    return err?.code === "not_loaded"
+      || err?.code === "service_not_found"
+      || (err?.code === "service_validation_error" && err?.translation_key === "not_loaded")
+      || (err?.code === "not_found" && (!err?.translation_key || err?.translation_key === "service_not_found"));
+  }
+
+  function hookCallService(hass) {
+    const orig = hass?.callService;
+    if (typeof orig !== "function" || orig._hueLiteHooked) return;
+    const wrapped = function (domain, service, serviceData, target, notifyOnError, returnResponse) {
+      const self = this || hass;
+      if (domain === "light" && service === "turn_on") {
+        const redirect = brightnessRedirect(self, serviceData, target);
+        if (redirect) {
+          return Promise.resolve(
+            orig.call(self, DOMAIN, "set_brightness", { brightness_pct: redirect.pct }, { entity_id: redirect.ids }, false, returnResponse),
+          ).catch((err) => {
+            if (isUnloadedError(err)) return orig.apply(self, arguments);
+            if (notifyOnError !== false) toast(err?.message || err?.code || String(err));
+            throw err;
+          });
+        }
+      }
+      return orig.apply(self, arguments);
+    };
+    wrapped._hueLiteHooked = true;
+    try { hass.callService = wrapped; } catch (err) { /* non-writable hass */ }
+  }
+
+  let hookingSliders = null;
+  let refreshingSetup = false;
+  let refreshTries = 0;
+  function refreshSetup(hass) {
+    if (refreshingSetup || !hass?.connection) return;
+    refreshingSetup = true;
+    hass.callWS({ type: `${DOMAIN}/config` })
+      .then((setup) => { refreshTries = 0; rememberSetup(setup); })
+      .catch((err) => {
+        if (knownLights === null && refreshTries < 4 && (err?.code === "not_loaded" || err?.code === "unknown_command")) {
+          const delay = 2000 * ++refreshTries;
+          setTimeout(() => refreshSetup(document.querySelector("home-assistant")?.hass || hass), delay);
+        }
+      })
+      .finally(() => { refreshingSetup = false; });
+  }
+
+  async function hookDefaultSliders() {
+    const ready = await (hookingSliders = hookingSliders || pageHass());
+    const hass = document.querySelector("home-assistant")?.hass || ready;
+    if (!hass) return;
+    hookCallService(hass);
+    refreshSetup(hass);
+  }
+
   if (!window.hueLiteAddingDashboard) {
     window.hueLiteAddingDashboard = true;
     addDashboard();
+    hookDefaultSliders();
   }
 
   // ---- A dashboard opened before this script arrived ------------------------
@@ -2949,5 +3042,8 @@
   }
 
   retryTimedOut();
-  window.addEventListener("location-changed", () => setTimeout(retryTimedOut, 0));
+  window.addEventListener("location-changed", () => {
+    hookDefaultSliders();
+    setTimeout(retryTimedOut, 0);
+  });
 })();

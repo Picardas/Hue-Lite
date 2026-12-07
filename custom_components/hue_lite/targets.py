@@ -51,6 +51,19 @@ NARROW_GAMUT_MODELS = (
 )  # fmt: skip
 
 
+def _philips_device(hass: HomeAssistant, entity_id: str) -> dr.DeviceEntry | None:
+    """The Philips or Signify device for `entity_id` (a child device's parent), or None."""
+    entry = er.async_get(hass).async_get(entity_id)
+    devices = dr.async_get(hass)
+    device = devices.async_get(entry.device_id) if entry and entry.device_id else None
+    # A child device has no manufacturer or model: its parent's count.
+    if isinstance(device, dr.ChildDeviceEntry):
+        device = devices.async_get(device.parent_device_id)
+    if not isinstance(device, dr.DeviceEntry) or not (device.manufacturer or "").casefold().startswith(("philips", "signify")):
+        return None
+    return device
+
+
 def wide_gamut(hass: HomeAssistant, entity_id: str) -> bool:
     """Whether a light is a Philips Hue colour bulb that shows Hue's widest
     colours (gamut C): its manufacturer is Philips or Signify and it isn't
@@ -61,15 +74,15 @@ def wide_gamut(hass: HomeAssistant, entity_id: str) -> bool:
     state = hass.states.get(entity_id)
     if state is None or "xy" not in (state.attributes.get("supported_color_modes") or ()):
         return False
-    entry = er.async_get(hass).async_get(entity_id)
-    devices = dr.async_get(hass)
-    device = devices.async_get(entry.device_id) if entry and entry.device_id else None
-    # A child device has no manufacturer or model: its parent's count.
-    if isinstance(device, dr.ChildDeviceEntry):
-        device = devices.async_get(device.parent_device_id)
-    if not isinstance(device, dr.DeviceEntry) or not (device.manufacturer or "").casefold().startswith(("philips", "signify")):
+    if (device := _philips_device(hass, entity_id)) is None:
         return False
     return not any((model or "").upper().startswith(NARROW_GAMUT_MODELS) for model in (device.model_id, device.model))
+
+
+def deep_dimming(hass: HomeAssistant, entity_id: str) -> bool:
+    """Whether a light is a Philips Hue bulb that supports dimming to raw
+    brightness 1 (below Home Assistant's 1% rounding of 3)."""
+    return _philips_device(hass, entity_id) is not None
 
 
 def _takes_part(hass: HomeAssistant, entity_id: str, exclude_label: str) -> bool:

@@ -15,7 +15,7 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.color import color_hs_to_RGB, color_temperature_to_hs, color_xy_to_RGB
 
-from .targets import LIGHT, wide_gamut
+from .targets import LIGHT, deep_dimming, wide_gamut
 from .timeline import Light
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,12 +95,31 @@ class Sender:
         )
 
     async def call(self, service: str, lights: list[str], *, parent: Context | None = None, **data: Any) -> None:
-        """Call a light action (`turn_on` or `turn_off`) for lights."""
-        command = (service, data, parent)
+        """Call a light action (`turn_on` or `turn_off`) for lights. At 1%
+        brightness, Philips Hue bulbs receive raw `brightness: 1` (below Home
+        Assistant's 1% rounding of 3)."""
         lights = list(dict.fromkeys(lights))
-        for light in lights:
-            self._waiting[light] = command
-        await self._send_waiting([light for light in lights if light not in self._sending])
+        if service == "turn_on" and (pct := data.get("brightness_pct")) is not None and 0 < pct <= 1:
+            deep = [light for light in lights if deep_dimming(self.hass, light)]
+            if deep:
+                normal = [light for light in lights if light not in deep]
+                deep_data = {**data, "brightness": 1}
+                deep_data.pop("brightness_pct", None)
+                batches: list[tuple[list[str], Command]] = [(deep, (service, deep_data, parent))]
+                if normal:
+                    batches.append((normal, (service, data, parent)))
+                await self._enqueue(batches)
+                return
+        await self._enqueue([(lights, (service, data, parent))])
+
+    async def _enqueue(self, batches: list[tuple[list[str], Command]]) -> None:
+        waiting: list[str] = []
+        for lights, command in batches:
+            for light in lights:
+                self._waiting[light] = command
+                if light not in self._sending and light not in waiting:
+                    waiting.append(light)
+        await self._send_waiting(waiting)
 
     async def _send_waiting(self, lights: list[str]) -> None:
         """Send lights their waiting commands (lights waiting on the same one

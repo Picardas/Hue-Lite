@@ -6,11 +6,13 @@ from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 
 from custom_components.hue_lite.engine import HueLite
 from custom_components.hue_lite.timeline import PALETTES, PRESETS
 
-from .conftest import FRIDAY, Home, action, add_light, on, ours, set_up, settle, switch, tick
+from .conftest import FRIDAY, Home, action, add_device, add_light, on, ours, set_up, settle, switch, tick
+from .test_child_devices import strip
 
 
 def sent(home: Home) -> dict[str, dict]:
@@ -117,3 +119,100 @@ async def test_brightening_a_nightlight_at_night_leaves_the_next_evening_alone(
     await tick(hass, freezer, f"{FRIDAY} 19:00:00+01:00")
     level = 11 / PRESETS["rest"].brightness_pct
     assert sent(home)["light.bedroom"]["brightness_pct"] == round(hue_lite.natural.light.brightness_pct * level)
+
+
+async def test_hue_bulbs_get_raw_brightness_one_in_nightlight(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """Philips Hue bulbs (colour, white ambiance and child strips) get raw
+    brightness 1 in Nightlight; other makes keep brightness_pct 1."""
+    hue_colour = add_light(hass, "hue_colour", device_id=add_device(hass, "hue_colour", model="LCA003", manufacturer="Signify Netherlands B.V.", area="living_room").id)
+    hue_white = add_light(hass, "hue_white", device_id=add_device(hass, "hue_white", model="LTW010", manufacturer="Philips", area="living_room").id)
+    hass.states.async_set(hue_white, "off", {"supported_color_modes": ["color_temp"]})
+    ikea = add_light(hass, "ikea", device_id=add_device(hass, "ikea", model="TRADFRI bulb", manufacturer="IKEA of Sweden", area="living_room").id)
+    parent, segment = strip(hass, "living_room")
+    dr.async_get(hass).async_update_device(parent.id, manufacturer="Signify Netherlands B.V.", model_id="LCT015")
+
+    bulbs = [hue_colour, hue_white, segment, ikea, "light.living_room"]
+    await action(hass, "apply_preset", {"preset": "nightlight", "entity_id": bulbs})
+    by_light = {light: c.data for c in home.turn_on for light in c.data["entity_id"]}
+    for light in (hue_colour, hue_white, segment):
+        assert by_light[light]["brightness"] == 1
+        assert "brightness_pct" not in by_light[light]
+    for light in (ikea, "light.living_room"):
+        assert by_light[light]["brightness_pct"] == 1
+        assert "brightness" not in by_light[light]
+
+
+async def test_dimming_to_one_percent_from_off_and_drifting_keeps_raw_one(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, hue_lite: HueLite
+) -> None:
+    """A Hue bulb dimmed to 1% while off in a colour scene comes on at raw
+    brightness 1 and stays at 1% when the scene drifts; 2% uses brightness_pct."""
+    hue_bulb = add_light(hass, "hue_lamp", device_id=add_device(hass, "hue_lamp", model="LCT015", manufacturer="Philips", area="living_room").id)
+    await action(hass, "apply_preset", {"preset": "ember", "entity_id": hue_bulb})
+    home.turn_on.clear()
+
+    await action(hass, "set_brightness", {"entity_id": hue_bulb, "brightness_pct": 1})
+    assert home.turn_on[-1].data["brightness"] == 1
+    assert "brightness_pct" not in home.turn_on[-1].data
+
+    on(hass, hue_lite, hue_bulb)
+    home.turn_on.clear()
+    await tick(hass, freezer, "13:01")
+    assert home.turn_on[-1].data["brightness"] == 1
+
+    home.turn_on.clear()
+    await action(hass, "set_brightness", {"entity_id": hue_bulb, "brightness_pct": 2})
+    assert home.turn_on[-1].data["brightness_pct"] == 2
+
+
+async def test_dimmer_down_reaches_raw_one_on_hue_and_stops_at_ten_on_others(
+    hass: HomeAssistant, home: Home, hue_lite: HueLite
+) -> None:
+    """A Hue dimmer's Down reaches raw brightness 1 on Philips Hue bulbs (and
+    stops there), while holding Down on other bulbs stops at 10% even before
+    they report back."""
+    hue_dev = add_device(hass, "bedside_bulb", model="LTW010", manufacturer="Signify Netherlands B.V.", area="living_room")
+    hue_bulb = add_light(hass, "bedside", device_id=hue_dev.id)
+    dimmer = add_device(hass, "dimmer", model="RWL021", area="living_room")
+    hass.states.async_set(hue_bulb, "on", {"brightness": 26, "supported_color_modes": ["color_temp"]})
+    hass.states.async_set("light.living_room", "on", {"brightness": 128})
+
+    # Down at 26 (~10%): Hue drops to raw brightness 1, non-Hue drops from 50% to 40%.
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "down_press"})
+    await settle(hass)
+    by_light = {light: c.data for c in home.turn_on for light in c.data["entity_id"]}
+    assert by_light[hue_bulb]["brightness"] == 1
+    assert by_light["light.living_room"]["brightness_pct"] == 40
+
+    # Four rapid down_hold events before light.living_room reports back stop at
+    # 10% for the non-Hue bulb (30 -> 20 -> 10, then ignored), while the Hue bulb stops at 1.
+    hass.states.async_set(hue_bulb, "on", {"brightness": 1, "supported_color_modes": ["color_temp"]}, context=ours(hue_lite))
+    home.turn_on.clear()
+    for _ in range(4):
+        hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "down_hold"})
+        await settle(hass)
+    assert [c.data["brightness_pct"] for c in home.turn_on if c.data["entity_id"] == ["light.living_room"]] == [30, 20, 10]
+    assert [c for c in home.turn_on if hue_bulb in c.data["entity_id"]] == []
+
+
+async def test_rapid_dimmer_up_steps_from_last_commanded_level(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """Rapid Up presses step on from the last commanded percentage without
+    waiting for the bulb to report back."""
+    hue_dev = add_device(hass, "bedside_bulb", model="LTW010", manufacturer="Signify Netherlands B.V.", area="living_room")
+    hue_bulb = add_light(hass, "bedside", device_id=hue_dev.id)
+    dimmer = add_device(hass, "dimmer", model="RWL021", area="living_room")
+    hass.states.async_set(hue_bulb, "on", {"brightness": 1, "supported_color_modes": ["color_temp"]})
+
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "up_press"})
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "up_press"})
+    await settle(hass)
+    assert [c.data["brightness_pct"] for c in home.turn_on] == [11, 21]
+
+    # An external brightness change mid-burst overrides _dial_level, so the next
+    # step works from the bulb's new reported brightness (128 = 50%).
+    hass.states.async_set(hue_bulb, "on", {"brightness": 128, "supported_color_modes": ["color_temp"]})
+    await settle(hass)
+    home.turn_on.clear()
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "up_press"})
+    await settle(hass)
+    assert home.turn_on[-1].data["brightness_pct"] == 60

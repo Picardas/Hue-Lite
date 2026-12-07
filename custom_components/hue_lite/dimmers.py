@@ -42,15 +42,11 @@ async def _press(lite: HueLite, button: str, lights: list[str], parent: Context,
         await lite.async_next_scene(lights, parent, cycle)
     elif button == "off":
         lite.forget_steps(lights)
+        for light in lights:
+            lite.clear_dial_level(light)
         lite.async_set_auto(lights, False)
         await lite.sender.call("turn_off", lights, parent=parent, transition=1)
     else:
         up = button == "up"
-        # Down stops at about 10% (26 of 255).
-        dimming = [
-            light
-            for light in lite.on(lights)
-            if up or ((state := lite.hass.states.get(light)) and (state.attributes.get("brightness") or 0) > 26)
-        ]
-        if dimming:
+        if dimming := lite.on(lights):
             await lite.async_set_brightness(dimming, step_pct=10 if up else -10, parent=parent)

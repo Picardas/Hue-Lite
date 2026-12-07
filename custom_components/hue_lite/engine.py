@@ -81,7 +81,7 @@ from .shared import (
     scene_set,
     stored_dimmer,
 )
-from .targets import EXCLUDING_DEVICE_CHANGES, EXCLUDING_ENTITY_CHANGES, LIGHT, excluded, resolve
+from .targets import EXCLUDING_DEVICE_CHANGES, EXCLUDING_ENTITY_CHANGES, LIGHT, deep_dimming, excluded, resolve
 from .timeline import (
     PALETTES,
     PRESETS,
@@ -236,6 +236,10 @@ class HueLite(SharedSettings):
         self._picking_up: set[str] = set()
         # The scene the next scene was last for these lights, and when.
         self._stepped: dict[tuple[str, ...], tuple[str, datetime]] = {}
+        # Each light's last percentage sent by step dimming (and when, starting raw
+        # brightness, and levels sent in this burst), so rapid presses step on
+        # before bulbs report back while external changes still win.
+        self._dial_level: dict[str, tuple[int, datetime, int, set[int]]] = {}
         # Lights the scene editor's trying colours on -> how they were (their
         # scene, whether on Auto, dimmed level, state), and until when that's kept.
         self._previewed: dict[str, tuple[str, bool, float | None, State | None]] = {}
@@ -475,6 +479,7 @@ class HueLite(SharedSettings):
         whether any changed."""
         changed = False
         for light in lights:
+            self._dial_level.pop(light, None)
             if self.dimmed.pop(light, None) is not None:
                 changed = True
             # Changed meanwhile, it's no longer as it was before colours were
@@ -579,6 +584,9 @@ class HueLite(SharedSettings):
 
     # ---- Dimming -------------------------------------------------------------
 
+    def clear_dial_level(self, light: str) -> None:
+        self._dial_level.pop(light, None)
+
     async def async_set_brightness(
         self,
         lights: list[str],
@@ -590,9 +598,11 @@ class HueLite(SharedSettings):
         light in one goes on following it at that level (Natural light
         through the day, a colour scene as it drifts) until a scene is
         picked again. `step_pct` moves each light on from its own
-        brightness (a dimmer's Up and Down). A light in a scene that's off
-        comes on in it at that level; others just get the brightness. A
-        light in its wake-up stops brightening there.
+        brightness (or its last commanded level within `QUICK_PRESS`),
+        stopping Down at 1% (raw brightness 1) on Philips Hue bulbs and 10%
+        on others. A light in a scene that's off comes on in it at that
+        level; others just get the brightness. A light in its wake-up stops
+        brightening there.
 
         The level is a share of the scene's usual brightness, so a light set
         while the scene is briefly dim isn't sent far brighter later: a light
@@ -616,12 +626,41 @@ class HueLite(SharedSettings):
         brightness: dict[int, list[str]] = {}
         coming_on: list[Coroutine[Any, Any, None]] = []
         kept = False
+        now = dt_util.utcnow()
         for light in lights:
             self._easing.pop(light, None)
             state = self.hass.states.get(light)
             on = state is not None and state.state == STATE_ON
-            base = (round((state.attributes.get("brightness") or 0) / 2.55) if on else 0) + (step_pct or 0) if brightness_pct is None else round(brightness_pct)
-            pct = min(max(base, 1), 100)
+            floor = 1 if (step_pct is None or step_pct >= 0 or deep_dimming(self.hass, light)) else 10
+            if brightness_pct is None:
+                raw = (state.attributes.get("brightness") or 0) if on else 0
+                last = self._dial_level.get(light)
+                if (
+                    on
+                    and last is not None
+                    and now - last[1] < QUICK_PRESS
+                    and (raw == last[2] or (raw > 0 and any(abs(max(1, round(raw / 2.55)) - p) <= 2 for p in last[3])))
+                ):
+                    current_pct = last[0]
+                    start_raw, sent_pcts = last[2], last[3]
+                elif on:
+                    current_pct = max(1, round(raw / 2.55)) if raw else 0
+                    start_raw, sent_pcts = raw, set()
+                    # Stop Down if the reported raw level is already at or below the bulb's floor.
+                    if step_pct is not None and step_pct < 0 and raw <= (1 if floor == 1 else 26):
+                        continue
+                else:
+                    current_pct, start_raw, sent_pcts = 0, 0, set()
+                if step_pct is not None and step_pct < 0 and current_pct <= floor:
+                    continue
+                base = current_pct + (step_pct or 0)
+            else:
+                base = round(brightness_pct)
+            pct = min(max(base, floor), 100)
+            if step_pct is not None and brightness_pct is None:
+                self._dial_level[light] = (pct, now, start_raw, sent_pcts | {pct})
+            else:
+                self._dial_level.pop(light, None)
             scene_light = wanted.get(light)
             if scene_light is not None:
                 scene = self.scenes.get(light, "")
@@ -824,6 +863,7 @@ class HueLite(SharedSettings):
         by_hand = bool(new.context.user_id or new.context.parent_id) and new.context.id != old.context.id and not ours
         if new.state == STATE_OFF:
             self._easing.pop(light, None)
+            self._dial_level.pop(light, None)
             if old.state == STATE_ON and (brightness := old.attributes.get("brightness")) is not None:
                 self._off_brightness[light] = brightness
             if scene == WAKE_UP:
@@ -833,6 +873,7 @@ class HueLite(SharedSettings):
         if new.state != STATE_ON or ours:
             return
         if by_hand and (old.state == STATE_ON or self._own_brightness(new)):
+            self._dial_level.pop(light, None)
             self.set_scene([light], "", leave_auto=True)
         elif old.state != STATE_ON:
             if by_hand:

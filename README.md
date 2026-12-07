@@ -293,7 +293,9 @@ on the Hue-Lite device page instead.
     report back; after Off, it starts again. On bulbs that can't show colour,
     it skips the built-in colour scenes.
   - **Off** turns the lights off.
-  - **Up** and **Down** dim, keeping the lights in their scene.
+  - **Up** and **Down** dim, keeping the lights in their scene. On Philips Hue
+    bulbs, Down dims to raw brightness 1 (below Home Assistant's 1% rounding of
+    3, not tried on real bulbs); other bulbs stop around 10%.
 
 - **Restarts.** Hue-Lite picks up where it left off: an evening that's
   started isn't started again, a sunrise carries on to your wake-up time,
@@ -353,9 +355,9 @@ Light scenes sensor lists them).
   minutes. After a longer outage it's skipped, and the routine's lights are
   left as they are; so are lights lit for a late arrival, and Leaving home
   doesn't run.
-- **Dimming from elsewhere:** dimming a light from Home Assistant's own
-  light dialog or an automation still takes it out of its scene; only
-  Hue-Lite's slider, dimmers and `set_brightness` keep it there.
+- **Dimming from elsewhere:** dimming a light from Home Assistant's browser
+  sliders and light dialogs keeps Hue-Lite lights in their scene; automations
+  and other external controls still take them out.
 - **Light groups** are left out, so their members aren't sent commands twice.
   Use areas or labels instead.
 
