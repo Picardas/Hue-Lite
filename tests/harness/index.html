@@ -171,7 +171,10 @@
         moonlight: { rgb_colors: [[255, 206, 118], [255, 249, 219], [193, 213, 255], [255, 180, 186], [209, 170, 255]], brightness: [30, 35, 22, 25, 18] },
         nebula: { rgb_colors: [[80, 59, 255], [103, 130, 255], [153, 59, 255], [233, 87, 255], [255, 85, 200]], brightness: [25, 35, 30, 40, 45] },
       },
-      dimmers: [{ id: "dimmer_living", name: "Living room dimmer", area_id: "living_room" }],
+      dimmers: [
+        { id: "dimmer_living", kind: "dimmer", name: "Living room dimmer", area_id: "living_room" },
+        { id: "switch_kitchen", kind: "switch", name: "Kitchen wall switch", area_id: "kitchen" },
+      ],
       add_dashboard: true,
     };
 

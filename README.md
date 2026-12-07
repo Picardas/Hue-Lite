@@ -11,14 +11,14 @@ Hue Bridge.** Hue-Lite gives you:
 - Colour scenes that drift slowly, and **scenes of your own**.
 - An **evening routine**, **wake up**, **coming and leaving home**, and
   **Away**.
-- **Hue dimmer switches**.
+- **Hue dimmer and wall switches**.
 - A **Lights dashboard** that builds itself.
 
 Lights join in by **area** and **label**, with no YAML for each light.
 
-| ![Editing a room's scenes: drag to reorder, the eye hides one, the pencil changes one, + makes one](docs/images/edit-scenes.png) | ![The routines: wake up, the evening routine, coming and going, and Away](docs/images/routines.png) | ![A dimmer's lights and the scenes its On button steps through](docs/images/dimmers.png) |
+| ![Editing a room's scenes: drag to reorder, the eye hides one, the pencil changes one, + makes one](docs/images/edit-scenes.png) | ![The routines: wake up, the evening routine, coming and going, and Away](docs/images/routines.png) | ![A switch's lights and the scenes it steps through](docs/images/dimmers.png) |
 | :---: | :---: | :---: |
-| Each room's scenes: reorder, hide, change or add your own | Wake up, evening, coming & going, Away | Each Hue dimmer's lights and scenes |
+| Each room's scenes: reorder, hide, change or add your own | Wake up, evening, coming & going, Away | Each switch's lights and scenes |
 
 <sub>The screenshots show the Lights dashboard with sample lights.</sub>
 
@@ -50,8 +50,9 @@ Lights join in by **area** and **label**, with no YAML for each light.
   light, or its colour scene keeps drifting, at that level.
 - **Auto.** One button puts a light under the routines, with or without
   their labels.
-- **Hue dimmer switches** (RWL02x on ZHA). On steps through scenes you
-  choose; Off, Up and Down work as on Hue.
+- **Hue dimmer switches** (RWL02x on ZHA) and **SONOFF ZBMINIR2** wall
+  switches (in detached relay mode on ZHA). Choose each switch's lights and
+  the scenes it steps through.
 - **A dashboard that builds itself** from your areas and labels. It's shared
   by every phone and browser, and a card puts any light or room on your other
   dashboards.
@@ -69,7 +70,7 @@ Hue-Lite needs Home Assistant 2026.10 or later.
 `custom_components/` folder, then restart Home Assistant.
 
 Then go to **Settings → Devices & services → Add integration → Hue-Lite**.
-- It asks three things: your home zone, whether to use Hue dimmers, and
+- It asks three things: your home zone, whether to use dimmers and switches, and
   whether to add its Lights dashboard.
 - It finds or creates its labels.
 - **Configure** changes any of this later.
@@ -297,6 +298,12 @@ on the Hue-Lite device page instead.
     bulbs, Down dims to raw brightness 1 (below Home Assistant's 1% rounding of
     3, not tried on real bulbs); other bulbs stop around 10%.
 
+- **Wall switches (SONOFF ZBMINIR2, ZHA)** control their area, or the lights
+  chosen on the Dimmers card (keep ZBMINIR2 in **detached relay mode** so
+  smart bulbs stay powered; not tried on a real switch).
+  - Flipping the switch toggles its lights on (into the first scene) or off.
+  - Quick flips within 4 seconds of turning on step through its scenes; when
+    only one scene is shown, flipping always toggles cleanly on and off.
 - **Restarts.** Hue-Lite picks up where it left off: an evening that's
   started isn't started again, a sunrise carries on to your wake-up time,
   lights lit for a late arrival still go off, and Leaving home still runs if
@@ -348,8 +355,8 @@ Light scenes sensor lists them).
 
 ## Limitations
 
-- **Dimmers:** only Hue Dimmer Switches (RWL020, RWL021, RWL022) paired with
-  ZHA.
+- **Dimmers & switches:** only Hue Dimmer Switches (RWL020, RWL021, RWL022) and
+  SONOFF ZBMINIR2 (in detached relay mode) paired with ZHA.
 - **Restarts:** a wake-up, evening routine or bedtime that fell due while
   Home Assistant was restarting happens once it's back, if that's within 15
   minutes. After a longer outage it's skipped, and the routine's lights are

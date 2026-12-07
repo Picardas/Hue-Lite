@@ -31,7 +31,7 @@ from homeassistant.util import color as color_util
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, SIGNAL_SHARED
-from .dimmers import is_dimmer
+from .dimmers import dimmer_kind, is_dimmer
 from .engine import HueLite, async_get_loaded
 from .lights import light_rgb, rgb_color
 from .shared import MAX_CUSTOM, MAX_LAYOUTS, TILE_SCENES, custom_scene, scene_set
@@ -168,9 +168,14 @@ def _config(hue_lite: HueLite) -> dict[str, Any]:
         "areas": light_areas,
         "presets": SCENE_COLOURS,
         "dimmers": [
-            {"id": device.id, "name": device.name_by_user or device.name or "Hue dimmer", "area_id": device.area_id}
+            {
+                "id": device.id,
+                "kind": kind,
+                "name": device.name_by_user or device.name or ("Wall switch" if kind == "switch" else "Hue dimmer"),
+                "area_id": device.area_id,
+            }
             for device in devices.devices
-            if is_dimmer(device)
+            if (kind := dimmer_kind(device)) is not None
         ]
         if hue_lite.use_dimmers
         else [],
@@ -263,7 +268,7 @@ def websocket_set_dimmer(hass: HomeAssistant, connection: websocket_api.ActiveCo
     presses it."""
     device = dr.async_get(hass).async_get(msg["device_id"])
     if device is None or not is_dimmer(device):
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That isn't a Hue dimmer")
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That isn't a Hue dimmer or wall switch")
         return
     if not _known(hue_lite, msg.get("scenes")):
         connection.send_error(msg["id"], ERR_UNKNOWN_SCENE, "There's no such scene")

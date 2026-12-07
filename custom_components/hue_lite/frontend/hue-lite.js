@@ -320,7 +320,7 @@
       "",
       "**Dimming & colour**: slide any light or room to dim while keeping it in its scene (Natural light keeps following the sun, a colour scene keeps drifting). Hold any bar for its light dialog (colour and warmth). Dimming a light during its wake-up stops its sunrise there.",
       "",
-      "**Hue dimmer switches** control the lights in their area, or the ones chosen on the Dimmers card: On steps through their scenes (set on the same card), Off turns them off, Up and Down dim them.",
+      "**Hue dimmers & wall switches** control the lights in their area, or the ones chosen on the Dimmers card: a Hue dimmer's On steps through its scenes, Off turns them off, and Up/Down dim them; a SONOFF ZBMINIR2 wall switch (in detached relay mode) toggles them on and off, and quick flips within 4 seconds step through its scenes.",
       "",
       `**Adding a light**: give it an area, and the labels for the routines it should join (on the light, its device or its area). It appears here on the next reload. To keep a light out of all of this (e.g. one run by its own motion sensor), give it the *${label("exclude")}* label.`,
     ].join("\n");
@@ -2083,7 +2083,7 @@
     }
 
     _blocksConfig() {
-      return this._config.dimmers.map((d) => ({ ...d, icon: "mdi:remote" }));
+      return this._config.dimmers.map((d) => ({ ...d, icon: d.kind === "switch" ? "mdi:light-switch" : "mdi:remote" }));
     }
 
     get _admin() {
@@ -2098,18 +2098,21 @@
       const chosen = this._settings(id).lights || [];
       if (chosen.length) return chosen;
       const area = this._config.dimmers.find((d) => d.id === id)?.area_id;
-      return this._config.lights.filter((l) => area && this._hass?.entities?.[l] && areaOf(this._hass, this._hass.entities[l]) === area);
+      return this._config.lights.filter((l) => area && areaOf(this._hass || {}, this._hass?.entities?.[l] || { entity_id: l }) === area);
     }
 
-    // Physical RWL02x graphic + Controls chips + numbered scene cycle.
+    // Physical device graphic + Controls chips + numbered scene cycle.
     _fillBody(render, body, d) {
+      const isSwitch = d.kind === "switch";
       body.innerHTML = `
         <div class="dimmer-top">
           <div class="remote">
-            <button class="r-btn r-on primary" title="Press ON: step through scenes"><span>I · ON</span><small class="step-label">Next</small></button>
-            <button class="r-btn r-up" title="Dim brighter"><span>☀ +</span><small>Dim +</small></button>
-            <button class="r-btn r-down" title="Dim dimmer"><span>☀ −</span><small>Dim −</small></button>
-            <button class="r-btn r-off" title="Turn lights off"><span>O · OFF</span><small>Off</small></button>
+            ${isSwitch
+              ? `<button class="r-btn r-toggle primary" title="Toggle lights (quick flips step through scenes)"><span>I / O</span><small class="step-label">Toggle</small></button>`
+              : `<button class="r-btn r-on primary" title="Press ON: step through scenes"><span>I · ON</span><small class="step-label">Next</small></button>
+                 <button class="r-btn r-up" title="Dim brighter"><span>☀ +</span><small>Dim +</small></button>
+                 <button class="r-btn r-down" title="Dim dimmer"><span>☀ −</span><small>Dim −</small></button>
+                 <button class="r-btn r-off" title="Turn lights off"><span>O · OFF</span><small>Off</small></button>`}
           </div>
           <div class="dimmer-controls">
             <div class="label">Controls</div>
@@ -2119,24 +2122,34 @@
             </div>
           </div>
         </div>
-        <div class="label">On steps through</div>`;
-      onActivate(body.querySelector(".r-on"), () => {
-        const targets = this._controls(d.id);
-        if (targets.length) this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
-      });
-      const stepDim = (delta) => {
-        const targets = this._controls(d.id);
-        const on = targets.map((id) => this._hass?.states[id]).filter((s) => s?.state === "on");
-        const b = on.map((s) => s.attributes.brightness).filter((v) => typeof v === "number");
-        const cur = b.length ? Math.round((b.reduce((a, x) => a + x, 0) / b.length / 255) * 100) : 50;
-        if (targets.length) this._hass.callService(DOMAIN, "set_brightness", { brightness_pct: Math.min(100, Math.max(10, cur + delta)) }, { entity_id: targets });
-      };
-      onActivate(body.querySelector(".r-up"), () => stepDim(10));
-      onActivate(body.querySelector(".r-down"), () => stepDim(-10));
-      onActivate(body.querySelector(".r-off"), () => {
-        const targets = this._controls(d.id);
-        if (targets.length) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
-      });
+        <div class="label">${isSwitch ? "Quick flips step through" : "On steps through"}</div>`;
+      if (isSwitch) {
+        onActivate(body.querySelector(".r-toggle"), () => {
+          const targets = this._controls(d.id);
+          if (!targets.length) return;
+          const anyOn = targets.some((id) => this._hass?.states[id]?.state === "on");
+          if (anyOn) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
+          else this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
+        });
+      } else {
+        onActivate(body.querySelector(".r-on"), () => {
+          const targets = this._controls(d.id);
+          if (targets.length) this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
+        });
+        const stepDim = (delta) => {
+          const targets = this._controls(d.id);
+          const on = targets.map((id) => this._hass?.states[id]).filter((s) => s?.state === "on");
+          const b = on.map((s) => s.attributes.brightness).filter((v) => typeof v === "number");
+          const cur = b.length ? Math.round((b.reduce((a, x) => a + x, 0) / b.length / 255) * 100) : 50;
+          if (targets.length) this._hass.callService(DOMAIN, "set_brightness", { brightness_pct: Math.min(100, Math.max(10, cur + delta)) }, { entity_id: targets });
+        };
+        onActivate(body.querySelector(".r-up"), () => stepDim(10));
+        onActivate(body.querySelector(".r-down"), () => stepDim(-10));
+        onActivate(body.querySelector(".r-off"), () => {
+          const targets = this._controls(d.id);
+          if (targets.length) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
+        });
+      }
       body.querySelector(".area span").textContent = d.area_name ? `Its area · ${d.area_name}` : "Its area (none)";
       onActivate(body.querySelector(".area"), () => setDimmer(this._hass, d.id, { lights: null }));
       onActivate(body.querySelector(".pick-toggle"), () => {
@@ -2146,8 +2159,8 @@
       });
       const chips = body.querySelector(".chips");
       const sorted = [...this._config.lights].sort((a, b) => {
-        const inA = d.area_id && this._hass?.entities?.[a] && areaOf(this._hass, this._hass.entities[a]) === d.area_id ? 0 : 1;
-        const inB = d.area_id && this._hass?.entities?.[b] && areaOf(this._hass, this._hass.entities[b]) === d.area_id ? 0 : 1;
+        const inA = d.area_id && areaOf(this._hass || {}, this._hass?.entities?.[a] || { entity_id: a }) === d.area_id ? 0 : 1;
+        const inB = d.area_id && areaOf(this._hass || {}, this._hass?.entities?.[b] || { entity_id: b }) === d.area_id ? 0 : 1;
         return inA - inB;
       });
       for (const light of sorted) {
@@ -2169,7 +2182,9 @@
           this._arrange();
         },
         editor: (config) => openSceneEditor(this._hass, config, { layouts: [], dimmers: [d.id] }),
-        hint: "Drag the scenes into the order On steps through; the eye leaves one out, the pencil changes or copies one.",
+        hint: isSwitch
+          ? "Drag the scenes into the order quick flips step through; the eye leaves one out, the pencil changes or copies one."
+          : "Drag the scenes into the order On steps through; the eye leaves one out, the pencil changes or copies one.",
         resetTitle: "Back to Natural light and the presets; your own scenes stay as they are",
         usual: () => shared.data?.dimmer_default || { order: [], hidden: [] },
         keepOne: "A dimmer needs at least one scene to step through",
@@ -2183,7 +2198,7 @@
       const d = this._config.dimmers.find((x) => x.id === id);
       const lights = this._settings(id).lights;
       const set = this._sets.get(id);
-      const scenes = set ? set.scenes.order.filter((s) => !set.scenes.hidden.includes(s)).length : 0;
+      const scenes = set ? set.scenes.order.filter((s) => !set.scenes.hidden.includes(s) && !(set.noColour && COLOUR_SCENE_IDS.has(s))).length : 0;
       const controls = lights ? `${lights.length} light${lights.length === 1 ? "" : "s"}` : d?.area_name || "No area";
       return `${controls} · ${scenes} scene${scenes === 1 ? "" : "s"}`;
     }
@@ -2216,7 +2231,7 @@
         if (!set) continue;
         set.sync(shared.data?.custom);
         const controls = this._controls(id);
-        set.noColour = !mayShowColour(this._hass, controls);
+        set.noColour = controls.length > 0 && !mayShowColour(this._hass, controls);
         const editing = this._admin && this._editing === id;
         set.arrange(sceneOrder(set.ids, settings.scenes, shared.data?.dimmer_default, () => true), editing);
         const editBtn = set.grid.querySelector(".edit");
@@ -2239,7 +2254,7 @@
                   border: 1px solid var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.14)); }
         .r-btn { border: 1px solid var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.12));
                  background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color);
-                 border-radius: 8px; padding: 6px 4px; display: flex; flex-direction: column; gap: 1px; align-items: center; }
+                 border-radius: 8px; padding: 6px 4px; display: flex; flex-direction: column; gap: 1px; align-items: center; text-align: center; }
         .r-btn.primary { border-color: var(--primary-color); color: var(--primary-color);
                          background: rgba(var(--rgb-primary-color, 3, 169, 244), 0.1); }
         .r-btn span { font-size: 11px; font-weight: 600; line-height: 14px; }

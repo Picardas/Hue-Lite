@@ -236,6 +236,9 @@ class HueLite(SharedSettings):
         self._picking_up: set[str] = set()
         # The scene the next scene was last for these lights, and when.
         self._stepped: dict[tuple[str, ...], tuple[str, datetime]] = {}
+        # When these lights were last switched off from a dimmer or wall switch,
+        # so flipping back on before bulbs report off turns them back on.
+        self._turned_off: dict[tuple[str, ...], datetime] = {}
         # Each light's last percentage sent by step dimming (and when, starting raw
         # brightness, and levels sent in this burst), so rapid presses step on
         # before bulbs report back while external changes still win.
@@ -478,6 +481,8 @@ class HueLite(SharedSettings):
         """Put lights in `scene` ('' for none), at its full brightness;
         whether any changed."""
         changed = False
+        light_set = set(lights)
+        self._turned_off = {k: v for k, v in self._turned_off.items() if not light_set.intersection(k)}
         for light in lights:
             self._dial_level.pop(light, None)
             if self.dimmed.pop(light, None) is not None:
@@ -545,19 +550,21 @@ class HueLite(SharedSettings):
         Lights that are off, or in something not in it, go to its first. A
         press soon after the last, before the bulbs have said they're on,
         steps on from the scene that one picked rather than starting again."""
-        if not lights:
+        scenes = list(SCENE_CYCLE if cycle is None else cycle)
+        if not lights or not scenes:
             return
-        current = self.current_scene(lights)
         key, now = tuple(sorted(lights)), dt_util.utcnow()
+        recently_off = (off_at := self._turned_off.pop(key, None)) is not None and now - off_at < QUICK_PRESS
+        current = "" if recently_off else self.current_scene(lights)
         last = self._stepped.get(key)
         if (
             last
             and not self.on(lights)
             and now - last[1] < QUICK_PRESS
-            and all(self.scenes.get(light) == last[0] for light in lights)
+            and all(self.scenes.get(light) == last[0] for light in lights if not self.excluded(light))
         ):
             current = last[0]
-        scene = next_scene(current, cycle or SCENE_CYCLE)
+        scene = next_scene(current, scenes)
         self._stepped = {k: v for k, v in self._stepped.items() if now - v[1] < QUICK_PRESS}
         self._stepped[key] = (scene, now)
         if scene == NATURAL:
@@ -568,6 +575,47 @@ class HueLite(SharedSettings):
     def forget_steps(self, lights: list[str]) -> None:
         """The next On press for these lights starts the cycle again (after Off)."""
         self._stepped.pop(tuple(sorted(lights)), None)
+
+    async def async_turn_off_from_switch(self, lights: list[str], parent: Context | None = None) -> None:
+        """Turn lights off from a dimmer or wall switch, resetting scene stepping
+        and taking them off Auto."""
+        if not lights:
+            return
+        self.async_set_auto(lights, False)
+        key, now = tuple(sorted(lights)), dt_util.utcnow()
+        self.forget_steps(lights)
+        for light in lights:
+            self._dial_level.pop(light, None)
+        self._turned_off = {k: v for k, v in self._turned_off.items() if now - v < QUICK_PRESS}
+        self._turned_off[key] = now
+        await self.sender.call("turn_off", lights, parent=parent, transition=1)
+
+    async def async_toggle_scene(
+        self, lights: list[str], parent: Context | None = None, cycle: list[str] | None = None
+    ) -> None:
+        """Wall-switch or single-button toggle: when off, turn on to the first
+        scene in `cycle`; when on, step to the next scene if flipped again
+        within `QUICK_PRESS`, otherwise turn off. With only one scene shown,
+        pressing while on turns off straight away."""
+        scenes = list(SCENE_CYCLE if cycle is None else cycle)
+        if not lights or not scenes:
+            return
+        key, now = tuple(sorted(lights)), dt_util.utcnow()
+        recently_off = (off_at := self._turned_off.get(key)) is not None and now - off_at < QUICK_PRESS
+        is_on = bool(self.on(lights)) and not recently_off
+        last = self._stepped.get(key)
+        in_quick_step = last is not None and now - last[1] < QUICK_PRESS and last[0] in scenes
+        recently_on = (
+            in_quick_step
+            and not recently_off
+            and all(self.scenes.get(light) == last[0] for light in lights if not self.excluded(light))
+        )
+        if recently_on and len(scenes) == 1:
+            await self.async_turn_off_from_switch(lights, parent)
+        elif not is_on or (recently_on and len(scenes) > 1):
+            await self.async_next_scene(lights, parent, scenes)
+        else:
+            await self.async_turn_off_from_switch(lights, parent)
 
     async def apply(self, scene: str, lights: list[str], transition: float, parent: Context | None = None) -> None:
         """Send Natural light's or the routine's current light to the lights,
@@ -613,6 +661,8 @@ class HueLite(SharedSettings):
         Every light is sent its command at once, so a slow bulb doesn't hold
         up the rest."""
         self.set_scene([light for light in lights if self.scenes.get(light) == WAKE_UP], "")
+        light_set = set(lights)
+        self._turned_off = {k: v for k, v in self._turned_off.items() if not light_set.intersection(k)}
         # Worked out once for all the lights: the light each one's scene wants
         # for it now, before dimming (none for a light in no scene), the
         # Nightlight lights, and when the routine will have brightened (if
@@ -864,6 +914,7 @@ class HueLite(SharedSettings):
         if new.state == STATE_OFF:
             self._easing.pop(light, None)
             self._dial_level.pop(light, None)
+            self._turned_off = {k: v for k, v in self._turned_off.items() if light not in k or self.on(list(k))}
             if old.state == STATE_ON and (brightness := old.attributes.get("brightness")) is not None:
                 self._off_brightness[light] = brightness
             if scene == WAKE_UP:
@@ -872,6 +923,8 @@ class HueLite(SharedSettings):
                 self.async_set_auto([light], False)
         if new.state != STATE_ON or ours:
             return
+        if old.state != STATE_ON or by_hand:
+            self._turned_off = {k: v for k, v in self._turned_off.items() if light not in k}
         if by_hand and (old.state == STATE_ON or self._own_brightness(new)):
             self._dial_level.pop(light, None)
             self.set_scene([light], "", leave_auto=True)

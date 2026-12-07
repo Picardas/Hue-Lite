@@ -4,6 +4,7 @@ light's scenes, and each Hue dimmer's lights and scenes."""
 from typing import Any
 from unittest.mock import Mock
 
+from freezegun.api import FrozenDateTimeFactory
 import probatio as vol
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -18,7 +19,7 @@ from custom_components.hue_lite.const import DOMAIN
 from custom_components.hue_lite.engine import HueLite
 from custom_components.hue_lite.timeline import PALETTES, SCENE_CYCLE
 
-from .conftest import Home, add_device, change_options, natural, ours, settle, ws
+from .conftest import Home, action, add_device, change_options, natural, on, ours, settle, tick, ws
 
 
 def events(connection: Mock) -> list[dict[str, Any]]:
@@ -294,3 +295,190 @@ async def test_custom_scene_keeps_a_rooms_more_up_to_date(hass: HomeAssistant, h
     ws(hass, dashboard.websocket_delete_scene, {"type": f"{DOMAIN}/delete_scene", "scene": sea}).send_result.assert_called_once()
     assert hue_lite.layouts["living_room"] == {"order": ["relax", "ember"], "hidden": [], "more": ["ember"]}
     assert hue_lite.layouts["bedroom"] == {"order": ["relax", "ember"], "hidden": [], "more": []}
+
+
+async def test_wall_switch_toggles_and_quick_flips_scenes(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, hue_lite: HueLite
+) -> None:
+    """A SONOFF ZBMINIR2 wall switch defaults to its area with kind='switch';
+    flipping from off turns on to its first scene, quick flips within 4s step
+    through its scenes, flipping later turns off, and flipping right back on
+    before bulbs report off turns them back on."""
+    switch_dev = add_device(hass, "hall_switch", model="ZBMINIR2", area="living_room")
+    config = ws(hass, dashboard.websocket_config, {"type": f"{DOMAIN}/config"}).send_result.call_args.args[1]
+    assert [(d["id"], d["kind"], d["area_id"]) for d in config["dimmers"]] == [(switch_dev.id, "switch", "living_room")]
+
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": switch_dev.id, "scenes": {"order": ["cool_bright", "natural"], "hidden": []}},
+    ).send_result.assert_called_once()
+
+    async def flip(command: str = "toggle") -> None:
+        hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": command})
+        await settle(hass)
+
+    # First flip from off: Cool bright.
+    await flip()
+    assert hue_lite.scenes == {"light.living_room": "cool_bright"}
+    on(hass, hue_lite, "light.living_room")
+
+    # Quick flip within 4s: steps to Natural light, then back to Cool bright.
+    freezer.tick(1)
+    await flip()
+    assert hue_lite.scenes == {"light.living_room": "natural"}
+    on(hass, hue_lite, "light.living_room")
+
+    freezer.tick(1)
+    await flip()
+    assert hue_lite.scenes == {"light.living_room": "cool_bright"}
+    on(hass, hue_lite, "light.living_room")
+
+    # Flipping after the 4s window turns the lights off.
+    freezer.tick(5)
+    home.turn_off.clear()
+    await flip()
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.living_room"]]
+
+    # Flipping back on within 4s before the bulb reports off turns it back on.
+    freezer.tick(1)
+    home.turn_on.clear()
+    await flip()
+    assert [c.data["entity_id"] for c in home.turn_on] == [["light.living_room"]]
+    assert hue_lite.scenes == {"light.living_room": "cool_bright"}
+
+
+async def test_wall_switch_with_one_scene_toggles_cleanly(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """With only one scene shown (and custom chosen lights), flipping a wall
+    switch toggles on and off straight away even before the bulb reports on."""
+    switch_dev = add_device(hass, "bed_switch", model="ZBMINIR2", area="living_room")
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {
+            "type": f"{DOMAIN}/set_dimmer",
+            "device_id": switch_dev.id,
+            "lights": ["light.bedroom"],
+            "scenes": {"order": ["cool_bright", "natural"], "hidden": ["natural"]},
+        },
+    ).send_result.assert_called_once()
+
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert hue_lite.scenes == {"light.bedroom": "cool_bright"}
+    assert home.touched() == {"light.bedroom"}
+
+    # Immediately flipping again (while light.bedroom is still reporting off)
+    # turns it off rather than re-sending Cool bright.
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.bedroom"]]
+
+
+async def test_wall_switch_explicit_commands_and_kind_isolation(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """Explicit on/off commands on a ZBMINIR2 never invert, and a Hue dimmer
+    ignores ZBMINIR2 commands (such as ZCL 'on') while ZBMINIR2 ignores dimmer
+    commands."""
+    dimmer = add_device(hass, "dimmer", model="RWL021", area="living_room")
+    switch_dev = add_device(hass, "wall_switch", model="ZBMINIR2", area="bedroom")
+
+    # Hue dimmer ignores ZCL 'on' and 'toggle'; ZBMINIR2 ignores 'on_short_release'.
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "on"})
+    hass.bus.async_fire("zha_event", {"device_id": dimmer.id, "command": "toggle"})
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "on_short_release"})
+    await settle(hass)
+    assert home.turn_on == [] and home.turn_off == []
+
+    # Explicit 'on' on ZBMINIR2 steps scenes even while on; 'off' turns off.
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "on"})
+    await settle(hass)
+    assert natural(hass) == ["light.bedroom"]
+    on(hass, hue_lite, "light.bedroom")
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "on"})
+    await settle(hass)
+    assert hue_lite.scenes["light.bedroom"] == "energize"
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "off"})
+    await settle(hass)
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.bedroom"]]
+
+
+async def test_wall_switch_routine_fade_and_dashboard_override(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, hue_lite: HueLite
+) -> None:
+    """Flipping off an evening-routine light and back on within 4s (even
+    across an unsolicited mid-fade state report) turns it back on, and
+    changing a multi-scene light from the dashboard within 4s makes the next
+    flip turn it off instead of stepping."""
+    switch_dev = add_device(hass, "hall_switch", model="ZBMINIR2", area="living_room")
+    await tick(hass, freezer, "17:00")
+    on(hass, hue_lite, "light.living_room")
+    assert hue_lite.scenes["light.living_room"] == "routine"
+
+    # Flip off from evening routine; unsolicited mid-fade brightness report
+    # doesn't clear _turned_off, so flipping right back on turns it on.
+    home.turn_off.clear()
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.living_room"]]
+
+    hass.states.async_set("light.living_room", "on", {"brightness": 80})
+    await settle(hass)
+    freezer.tick(1)
+    home.turn_on.clear()
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert [c.data["entity_id"] for c in home.turn_on] == [["light.living_room"]]
+    assert hue_lite.scenes["light.living_room"] == "natural"
+    on(hass, hue_lite, "light.living_room")
+
+    # Dashboard changes the light to Rest within 4s; the next flip turns off
+    # rather than stepping the switch cycle.
+    freezer.tick(1)
+    await action(hass, "apply_preset", {"entity_id": "light.living_room", "preset": "rest"})
+    on(hass, hue_lite, "light.living_room")
+    freezer.tick(1)
+    home.turn_off.clear()
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.living_room"]]
+
+
+async def test_wall_switch_with_excluded_chosen_light(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """An excluded light included in a switch's chosen list doesn't block
+    single-scene double-flip turn-off."""
+    switch_dev = add_device(hass, "garden_switch", model="ZBMINIR2", area="living_room")
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {
+            "type": f"{DOMAIN}/set_dimmer",
+            "device_id": switch_dev.id,
+            "lights": ["light.bedroom", "light.garden"],
+            "scenes": {"order": ["cool_bright", "natural"], "hidden": ["natural"]},
+        },
+    ).send_result.assert_called_once()
+
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert hue_lite.scenes == {"light.bedroom": "cool_bright"}
+
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    await settle(hass)
+    assert set(home.turn_off[-1].data["entity_id"]) == {"light.bedroom", "light.garden"}
+
+
+async def test_switch_empty_cycle_on_white_lights_does_nothing(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """When every shown scene on a switch is a colour scene and its lights are
+    white-only, neither toggle nor explicit on falls back to SCENE_CYCLE."""
+    switch_dev = add_device(hass, "hall_switch", model="ZBMINIR2", area="living_room")
+    hass.states.async_set("light.living_room", "off", {"supported_color_modes": ["color_temp"]})
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": switch_dev.id, "scenes": {"order": ["ember", "natural"], "hidden": ["natural"]}},
+    ).send_result.assert_called_once()
+
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
+    hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "on"})
+    await settle(hass)
+    assert home.turn_on == [] and home.turn_off == []

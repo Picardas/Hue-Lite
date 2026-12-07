@@ -85,6 +85,10 @@ DIMMER_COMMANDS: Final = frozenset(
     {"on_short_release", "off_short_release", "up_press", "up_hold", "down_press", "down_hold"}
 )
 
+# SONOFF ZBMINIR2 wall switches in detached relay mode through ZHA.
+SWITCH_MODEL: Final = "ZBMINIR2"
+SWITCH_COMMANDS: Final = frozenset({"toggle", "on", "off"})
+
 # Sent when the dashboards' shared settings change (scenes, dimmers).
 SIGNAL_SHARED: Final = f"{DOMAIN}_shared"
 
