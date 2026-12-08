@@ -21,7 +21,7 @@ Paths are in `custom_components/hue_lite/`, except `tests/` and `docs/`.
 | `timeline.py` | Presets, colour scenes and the two timelines, as plain functions with no Home Assistant imports |
 | `lights.py` | `Sender`: every light command goes through it, so Hue-Lite knows its own changes and commands don't queue up behind a slow bulb |
 | `targets.py` | Which lights a target means, which are excluded, the area a light is in (`light_area`), whether a light is a wide-gamut Philips Hue bulb (`wide_gamut`), and who may control them |
-| `dimmers.py` | Hue dimmer presses (ZHA events) |
+| `dimmers.py` | Hue dimmer, Tap Dial and SONOFF ZBMINIR2 wall switch events (ZHA) |
 | `dashboard.py` | Serves the script; the websocket commands the dashboard uses (the shared settings, and saving, trying and deleting your own scenes) |
 | `services.py`, `services.yaml` | The actions, which check the caller's permissions |
 | `switch.py`, `time.py`, `number.py`, `sensor.py`, `entity.py` | The entities: settings, and the routines' state |
@@ -121,8 +121,9 @@ pip install ruff==0.17.6 && ruff check .   # the version CI uses; rules in pypro
   2. Add it to `COLOUR_SCENES` and `howItWorks` in `hue-lite.js`.
   3. Add it to the options in `services.yaml`, and to the selector and the
      `apply_preset` description in `en.json`.
-  4. Update the README's colour scenes table, the `presets` in the harness
-     and the screenshot page, and the dimmer default in
+  4. Update the README's colour scenes table, the `presets` (and defaults
+     `dimmer_default`, `spot_default`, `DEFAULT_ORDER`) in the harness and the
+     screenshot page, and `DIMMER_DEFAULT` / `SPOT_DEFAULT` in
      `tests/test_shared.py`.
 - **Renaming a scene:** add its old id to `RENAMED` in `shared.py`, so
   saved data and automations still find it.

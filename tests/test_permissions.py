@@ -147,6 +147,38 @@ async def test_only_an_admin_changes_a_scene_a_dimmer_steps_through(
     assert hue_lite.custom[bedtime]["colours"][0][2] == 100
 
 
+async def test_only_an_admin_changes_spot_scenes_on_a_tap_dial(
+    hass: HomeAssistant, hue_lite: HueLite, dashboards: dict[str, Any]
+) -> None:
+    """An ordinary user can't configure a Tap Dial or alter/delete a custom
+    scene shown in its Button 2 (spot) cycle until an admin hides it there."""
+    dial = add_device(hass, "tap_dial", model="RDM002", area="bedroom")
+    switch_dev = add_device(hass, "wall_switch", model="ZBMINIR2", area="living_room")
+    assert error(await send(dashboards["user"], type=f"{DOMAIN}/set_dimmer", device_id=dial.id, button_4="whole_home")) == websocket_api.ERR_UNAUTHORIZED
+    assert error(await send(dashboards["reader"], type=f"{DOMAIN}/set_dimmer", device_id=dial.id, lights=["light.bedroom"])) == websocket_api.ERR_UNAUTHORIZED
+    assert error(await send(dashboards["user"], type=f"{DOMAIN}/set_dimmer", device_id=switch_dev.id, lights=["light.bedroom"])) == websocket_api.ERR_UNAUTHORIZED
+
+    # Ordinary user making a scene with show.spot_dimmers does not add it to a Tap Dial.
+    await save(dashboards["user"], name="Evening Tint", colours=SEA, show={"spot_dimmers": [dial.id]})
+    assert dial.id not in hue_lite.dimmer_settings
+
+    glow = (await save(dashboards["admin"], name="Glow", colours=SEA, show={"spot_dimmers": [dial.id]}))["result"]["id"]
+    assert error(await save(dashboards["user"], scene=glow, name="Glow", colours=RED)) == websocket_api.ERR_UNAUTHORIZED
+    assert error(await send(dashboards["user"], type=f"{DOMAIN}/delete_scene", scene=glow)) == websocket_api.ERR_UNAUTHORIZED
+
+    spot_scenes = hue_lite.dimmer_settings[dial.id]["spot_scenes"]
+    assert error(
+        await send(
+            dashboards["admin"],
+            type=f"{DOMAIN}/set_dimmer",
+            device_id=dial.id,
+            spot_scenes={**spot_scenes, "hidden": [*spot_scenes["hidden"], glow]},
+        )
+    ) is None
+    assert error(await save(dashboards["user"], scene=glow, name="Glow", colours=RED)) is None
+    assert hue_lite.custom[glow]["colours"][0][2] == 100
+
+
 # ---- Names -------------------------------------------------------------------
 
 

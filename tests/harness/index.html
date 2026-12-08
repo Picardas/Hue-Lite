@@ -173,6 +173,7 @@
       },
       dimmers: [
         { id: "dimmer_living", kind: "dimmer", name: "Living room dimmer", area_id: "living_room" },
+        { id: "dial_bedroom", kind: "tap_dial", name: "Bedroom tap dial", area_id: "bedroom" },
         { id: "switch_kitchen", kind: "switch", name: "Kitchen wall switch", area_id: "kitchen" },
       ],
       add_dashboard: true,
@@ -199,6 +200,10 @@
       dimmer_default: {
         order: ["natural", "energize", "cool_bright", "read", "relax", "rest", "nightlight", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"],
         hidden: ["golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"],
+      },
+      spot_default: {
+        order: ["nightlight", "rest", "relax", "read", "cool_bright", "energize", "natural", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"],
+        hidden: ["read", "cool_bright", "energize", "natural", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"],
       },
     };
     const subscribers = new Set();
@@ -243,7 +248,15 @@
         if (msg.type === "hue_lite/set_dimmer") {
           if (!window.hass.user.is_admin) throw { code: "unauthorized" };
           const settings = { ...window.sharedData.dimmers[msg.device_id] };
-          for (const key of ["lights", "scenes"]) if (key in msg) { if (msg[key]) settings[key] = msg[key]; else delete settings[key]; }
+          for (const key of ["lights", "scenes", "spot", "spot_scenes", "quick_off", "button_4"]) {
+            if (!(key in msg)) continue;
+            const v = msg[key];
+            if (v == null || (Array.isArray(v) && !v.length) || (key === "quick_off" && v === true) || (key === "button_4" && v === "other_rooms")) {
+              delete settings[key];
+            } else {
+              settings[key] = v;
+            }
+          }
           if (Object.keys(settings).length) window.sharedData.dimmers[msg.device_id] = settings;
           else delete window.sharedData.dimmers[msg.device_id];
           setTimeout(publish, 0);
@@ -268,6 +281,10 @@
             const s = data.dimmers[d]?.scenes || data.dimmer_default;
             data.dimmers[d] = { ...data.dimmers[d], scenes: { order: [...s.order, id], hidden: s.hidden } };
           }
+          for (const d of msg.show?.spot_dimmers || []) {
+            const s = data.dimmers[d]?.spot_scenes || data.spot_default;
+            data.dimmers[d] = { ...data.dimmers[d], spot_scenes: { order: [...s.order, id], hidden: s.hidden } };
+          }
           setTimeout(publish, 0);
           return { id };
         }
@@ -281,7 +298,10 @@
             ...(s.more ? { more: s.more.filter((x) => x !== msg.scene) } : {}),
           };
           for (const key of Object.keys(data.layouts)) data.layouts[key] = forget(data.layouts[key]);
-          for (const d of Object.values(data.dimmers)) if (d.scenes) d.scenes = forget(d.scenes);
+          for (const d of Object.values(data.dimmers)) {
+            if (d.scenes) d.scenes = forget(d.scenes);
+            if (d.spot_scenes) d.spot_scenes = forget(d.spot_scenes);
+          }
           setTimeout(publish, 0);
           return null;
         }

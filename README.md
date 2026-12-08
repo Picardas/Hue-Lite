@@ -11,14 +11,14 @@ Hue Bridge.** Hue-Lite gives you:
 - Colour scenes that drift slowly, and **scenes of your own**.
 - An **evening routine**, **wake up**, **coming and leaving home**, and
   **Away**.
-- **Hue dimmer and wall switches**.
+- **Hue dimmer switches, Tap Dials and wall switches**.
 - A **Lights dashboard** that builds itself.
 
 Lights join in by **area** and **label**, with no YAML for each light.
 
 | ![Editing a room's scenes: drag to reorder, the eye hides one, the pencil changes one, + makes one](docs/images/edit-scenes.png) | ![The routines: wake up, the evening routine, coming and going, and Away](docs/images/routines.png) | ![A switch's lights and the scenes it steps through](docs/images/dimmers.png) |
 | :---: | :---: | :---: |
-| Each room's scenes: reorder, hide, change or add your own | Wake up, evening, coming & going, Away | Each switch's lights and scenes |
+| Each room's scenes: reorder, hide, change or add your own | Wake up, evening, coming & going, Away | Each dimmer, dial or wall switch's lights and scenes |
 
 <sub>The screenshots show the Lights dashboard with sample lights.</sub>
 
@@ -50,9 +50,9 @@ Lights join in by **area** and **label**, with no YAML for each light.
   light, or its colour scene keeps drifting, at that level.
 - **Auto.** One button puts a light under the routines, with or without
   their labels.
-- **Hue dimmer switches** (RWL02x on ZHA) and **SONOFF ZBMINIR2** wall
-  switches (in detached relay mode on ZHA). Choose each switch's lights and
-  the scenes it steps through.
+- **Hue dimmer switches** (RWL02x on ZHA), **Hue Tap Dial switches** (RDM002 on
+  ZHA) and **SONOFF ZBMINIR2** wall switches (in detached relay mode on ZHA).
+  Choose each switch's lights and the scenes it steps through.
 - **A dashboard that builds itself** from your areas and labels. It's shared
   by every phone and browser, and a card puts any light or room on your other
   dashboards.
@@ -298,6 +298,22 @@ on the Hue-Lite device page instead.
     bulbs, Down dims to raw brightness 1 (below Home Assistant's 1% rounding of
     3, not tried on real bulbs); other bulbs stop around 10%.
 
+- **Hue Tap Dial switches (RDM002, ZHA)** control room and bedside/spot
+  lights (not tried on a real Tap Dial).
+  - **Button 1** toggles its room lights (the Tap Dial's area, or chosen on
+    the Dimmers card) and steps through their scenes on quick presses (or
+    always steps when quick-off is turned off).
+  - **Button 2** controls chosen bedside/spot lights (none until chosen),
+    starting with **Nightlight**, **Rest** and **Relax** by default (`2000 K`
+    at raw brightness `1` on Hue White Ambiance bulbs in Nightlight).
+  - **Button 3** turns off both Button 1's and Button 2's lights cleanly.
+  - **Button 4** turns off every other room in the house, or the whole home
+    (configurable on the Dimmers card).
+  - **Rotary dial** dims whichever button (room or spot) was pressed most
+    recently (`5–30%` per twist); turning up from off wakes into 1%, and
+    twisting down at the dimming floor shifts into Button 2's first scene
+    (`Nightlight` by default) at 1% (raw brightness `1` on Philips Hue bulbs).
+
 - **Wall switches (SONOFF ZBMINIR2, ZHA)** control their area, or the lights
   chosen on the Dimmers card (keep ZBMINIR2 in **detached relay mode** so
   smart bulbs stay powered; not tried on a real switch).
@@ -355,8 +371,9 @@ Light scenes sensor lists them).
 
 ## Limitations
 
-- **Dimmers & switches:** only Hue Dimmer Switches (RWL020, RWL021, RWL022) and
-  SONOFF ZBMINIR2 (in detached relay mode) paired with ZHA.
+- **Dimmers & switches:** only Hue Dimmer Switches (RWL020, RWL021, RWL022),
+  Hue Tap Dial Switches (RDM002) and SONOFF ZBMINIR2 (in detached relay mode)
+  paired with ZHA.
 - **Restarts:** a wake-up, evening routine or bedtime that fell due while
   Home Assistant was restarting happens once it's back, if that's within 15
   minutes. After a longer outage it's skipped, and the routine's lights are

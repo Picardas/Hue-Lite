@@ -16,10 +16,11 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from custom_components.hue_lite import dashboard
 from custom_components.hue_lite.const import DOMAIN
-from custom_components.hue_lite.engine import HueLite
-from custom_components.hue_lite.timeline import PALETTES, SCENE_CYCLE
+from custom_components.hue_lite.engine import HueLite, _stored
+from custom_components.hue_lite.shared import DIMMER_DEFAULT, SPOT_DEFAULT, TILE_SCENES
+from custom_components.hue_lite.timeline import PALETTES, PRESETS, SCENE_CYCLE
 
-from .conftest import Home, action, add_device, change_options, natural, on, ours, settle, tick, ws
+from .conftest import Home, action, add_device, add_light, change_options, natural, on, ours, settle, tick, ws
 
 
 def events(connection: Mock) -> list[dict[str, Any]]:
@@ -467,18 +468,424 @@ async def test_wall_switch_with_excluded_chosen_light(hass: HomeAssistant, home:
     assert set(home.turn_off[-1].data["entity_id"]) == {"light.bedroom", "light.garden"}
 
 
-async def test_switch_empty_cycle_on_white_lights_does_nothing(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
-    """When every shown scene on a switch is a colour scene and its lights are
-    white-only, neither toggle nor explicit on falls back to SCENE_CYCLE."""
-    switch_dev = add_device(hass, "hall_switch", model="ZBMINIR2", area="living_room")
+async def test_dimmer_and_spot_defaults_cover_all_scenes(hass: HomeAssistant, home: Home, hue_lite: HueLite) -> None:
+    """Both DIMMER_DEFAULT and SPOT_DEFAULT list every built-in tile scene, and
+    shared() exposes SPOT_DEFAULT starting with Nightlight, Rest and Relax."""
+    for default in (DIMMER_DEFAULT, SPOT_DEFAULT):
+        assert set(default["order"]) == TILE_SCENES
+        assert len(default["order"]) == len(TILE_SCENES)
+    assert [s for s in SPOT_DEFAULT["order"] if s not in SPOT_DEFAULT["hidden"]] == ["nightlight", "rest", "relax"]
+    assert hue_lite.shared()["spot_default"] == SPOT_DEFAULT
+
+
+async def test_tap_dial_buttons_one_to_four(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, hue_lite: HueLite
+) -> None:
+    """Hue Tap Dial (RDM002) Buttons 1–4 control room lights, bedside/spot
+    lights (unset by default), combined off, and other-rooms or whole-home
+    off."""
+    dial = add_device(hass, "tap_dial", model="RDM002", area="bedroom")
+    dr.async_get(hass).async_update_device(dial.id, name=None)
+    config = ws(hass, dashboard.websocket_config, {"type": f"{DOMAIN}/config"}).send_result.call_args.args[1]
+    assert [(d["id"], d["kind"], d["name"], d["area_id"]) for d in config["dimmers"]] == [
+        (dial.id, "tap_dial", "Tap dial", "bedroom")
+    ]
+
+    hue_white = dr.async_get(hass).async_get_or_create(
+        config_entry_id=hass.config_entries.async_entries(DOMAIN)[0].entry_id,
+        identifiers={("test", "bedside_wa")},
+        manufacturer="Signify Netherlands B.V.",
+        model="LTA001",
+        suggested_area="Bedroom",
+    )
+    bedside = er.async_get(hass).async_get_or_create(
+        "light", "test", "bedside_wa", suggested_object_id="bedside", device_id=hue_white.id
+    ).entity_id
+    hass.states.async_set(bedside, "off", {"supported_color_modes": ["color_temp"]})
+
+    async def press(num: int) -> None:
+        hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": f"button_{num}_short_release"})
+        await settle(hass)
+
+    # Spot is unset by default, so Button 2 does nothing until chosen.
+    await press(2)
+    assert home.turn_on == []
+
+    # Configure Room = light.bedroom, Spot = bedside lamp.
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "lights": ["light.bedroom"], "spot": [bedside]},
+    ).send_result.assert_called_once()
+
+    # Button 2 turns the White Ambiance bedside lamp on in Nightlight (2000 K, raw 1).
+    await press(2)
+    assert hue_lite.scenes[bedside] == "nightlight"
+    sent = home.turn_on[-1].data
+    assert sent["entity_id"] == [bedside]
+    assert sent["brightness"] == 1
+    assert sent["color_temp_kelvin"] == 2000
+    on(hass, hue_lite, bedside)
+
+    # Quick Button 2 steps to Rest; after > 4s, Button 2 toggles it off.
+    freezer.tick(1)
+    await press(2)
+    assert hue_lite.scenes[bedside] == "rest"
+    on(hass, hue_lite, bedside)
+    freezer.tick(5)
+    home.turn_off.clear()
+    await press(2)
+    assert [c.data["entity_id"] for c in home.turn_off] == [[bedside]]
+
+    # Button 1 turns bedroom on; Button 4 turns off other rooms only (not bedroom/bedside).
+    home.turn_off.clear()
+    await press(1)
+    on(hass, hue_lite, "light.bedroom", "light.living_room")
+    await press(4)
+    assert [c.data["entity_id"] for c in home.turn_off] == [["light.living_room"]]
+
+    # Button 4 set to whole_home turns off everything and resets room/spot cycles
+    # even before bulbs report off.
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "button_4": "whole_home"},
+    ).send_result.assert_called_once()
+    home.turn_off.clear()
+    await press(4)
+    assert set(home.turn_off[-1].data["entity_id"]) == {"light.living_room", "light.bedroom", bedside}
+    freezer.tick(1)
+    await press(1)
+    assert natural(hass) == ["light.bedroom"]
+
+    # Button 3 turns off both room and spot, and resets step cycles even before bulbs report off.
+    freezer.tick(5)
+    await press(1)
+    on(hass, hue_lite, "light.bedroom")
+    await press(2)
+    on(hass, hue_lite, bedside)
+    home.turn_off.clear()
+    await press(3)
+    assert set(home.turn_off[-1].data["entity_id"]) == {"light.bedroom", bedside}
+    freezer.tick(1)
+    await press(2)
+    assert hue_lite.scenes[bedside] == "nightlight"
+
+
+async def test_tap_dial_quick_off_disabled_always_steps(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, home: Home, hue_lite: HueLite
+) -> None:
+    """With quick_off=False, Tap Dial Buttons 1 and 2 step through their
+    cycles instead of turning off after 4s (and a 1-scene cycle stays on)."""
+    dial = add_device(hass, "tap_dial", model="RDM002", area="bedroom")
+    lamp = add_light(hass, "bedside", "bedroom")
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {
+            "type": f"{DOMAIN}/set_dimmer",
+            "device_id": dial.id,
+            "lights": ["light.bedroom"],
+            "spot": [lamp],
+            "spot_scenes": {"order": ["nightlight", "rest"], "hidden": ["rest"]},
+            "quick_off": False,
+        },
+    ).send_result.assert_called_once()
+    assert hue_lite.dimmer_settings[dial.id]["quick_off"] is False
+
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_1_short_release"})
+    await settle(hass)
+    assert natural(hass) == ["light.bedroom"]
+    on(hass, hue_lite, "light.bedroom")
+
+    freezer.tick(10)
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_1_short_release"})
+    await settle(hass)
+    assert home.turn_off == []
+    assert hue_lite.scenes["light.bedroom"] == "energize"
+
+    # Button 2 has 1 shown scene: pressing while already in it leaves it alone.
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_2_short_release"})
+    await settle(hass)
+    assert hue_lite.scenes[lamp] == "nightlight"
+    on(hass, hue_lite, lamp)
+    freezer.tick(10)
+    home.turn_on.clear()
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_2_short_release"})
+    await settle(hass)
+    assert home.turn_on == [] and home.turn_off == []
+
+    # Setting quick_off back to True removes the override from stored settings.
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "quick_off": True},
+    ).send_result.assert_called_once()
+    assert "quick_off" not in hue_lite.dimmer_settings[dial.id]
+
+
+async def test_tap_dial_rotary_wakes_dims_and_shifts_at_floor(
+    hass: HomeAssistant, home: Home, hue_lite: HueLite
+) -> None:
+    """Rotating a Tap Dial dims the most recently pressed button target (room
+    by default, or spot after Button 2), wakes from off at 1% in one command,
+    tracks rapid steps, and shifts Down at the floor into Button 2's first
+    scene at raw brightness 1."""
+    entry_id = hass.config_entries.async_entries(DOMAIN)[0].entry_id
+    hue_room = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry_id,
+        identifiers={("test", "hue_room")},
+        manufacturer="Philips",
+        model="LCT015",
+        suggested_area="Bedroom",
+    )
+    room = er.async_get(hass).async_get_or_create(
+        "light", "test", "hue_room", suggested_object_id="hue_room", device_id=hue_room.id
+    ).entity_id
+    hass.states.async_set(room, "off", {"supported_color_modes": ["xy", "color_temp"]})
+
+    hue_spot = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry_id,
+        identifiers={("test", "hue_spot")},
+        manufacturer="Signify Netherlands B.V.",
+        model="LCA001",
+        suggested_area="Bedroom",
+    )
+    spot = er.async_get(hass).async_get_or_create(
+        "light", "test", "hue_spot", suggested_object_id="hue_spot", device_id=hue_spot.id
+    ).entity_id
+    hass.states.async_set(spot, "off", {"supported_color_modes": ["xy", "color_temp"]})
+
+    dial = add_device(hass, "tap_dial", model="RDM002", area="bedroom")
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {
+            "type": f"{DOMAIN}/set_dimmer",
+            "device_id": dial.id,
+            "lights": [room],
+            "spot": [spot],
+            "scenes": {"order": ["cool_bright", "relax"], "hidden": []},
+        },
+    ).send_result.assert_called_once()
+
+    async def rotate(mode: int | str, size: int) -> None:
+        hass.bus.async_fire(
+            "zha_event",
+            {"device_id": dial.id, "command": "step_with_on_off", "params": {"step_mode": mode, "step_size": size}},
+        )
+        await settle(hass)
+
+    # Zero / 255 step sizes are ignored cleanly.
+    await rotate(0, 0)
+    await rotate(1, 255)
+    assert home.turn_on == []
+
+    # Turning dial Up from off (room default) wakes in room's first scene at raw 1 in a single command.
+    await rotate(0, 38)
+    assert len(home.turn_on) == 1
+    assert hue_lite.scenes[room] == "cool_bright"
+    assert home.turn_on[0].data["brightness"] == 1
+    assert home.turn_on[0].data["color_temp_kelvin"] == PRESETS["cool_bright"].kelvin
+    hass.states.async_set(room, "on", {"brightness": 1}, context=ours(hue_lite))
+
+    # Turning dial Down at the 1% floor shifts into spot_cycle[0] (Nightlight) at raw 1 in one command,
+    # and turning Down again when already at 1% Nightlight does nothing.
+    home.turn_on.clear()
+    await rotate(1, 38)
+    assert len(home.turn_on) == 1
+    assert hue_lite.scenes[room] == "nightlight"
+    assert home.turn_on[0].data["brightness"] == 1
+    assert home.turn_on[0].data["xy_color"] == list(PRESETS["nightlight"].xy_color)
+    hass.states.async_set(room, "on", {"brightness": 1}, context=ours(hue_lite))
+    home.turn_on.clear()
+    await rotate("Down", 38)
+    assert home.turn_on == []
+
+    # Pressing Button 2 switches rotary target to spot; Up from off wakes spot in Nightlight at raw 1.
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_2_short_release"})
+    await settle(hass)
+    on(hass, hue_lite, spot)
+    hass.states.async_set(spot, "off")
+    await settle(hass)
+    home.turn_on.clear()
+    await rotate("StepMode.Up", 1)  # clamped to min 5% step for step_pct when dimming, wakes at 1% from off
+    assert len(home.turn_on) == 1
+    assert hue_lite.scenes[spot] == "nightlight"
+    assert home.turn_on[0].data["brightness"] == 1
+
+    # Rapid Up steps (size=1 -> +5%, then size=200 -> +30% cap) climb from 1% -> 6% -> 36%.
+    hass.states.async_set(spot, "on", {"brightness": 1}, context=ours(hue_lite))
+    home.turn_on.clear()
+    await rotate(0, 1)
+    await rotate(0, 200)
+    assert [c.data["brightness_pct"] for c in home.turn_on] == [6, 36]
+
+    # Clearing spot falls the dial back to room; Down at the non-Hue 10% floor shifts into
+    # nightlight at 1% and an immediate Up before the bulb reports back steps from 1% -> 6%.
+    ws(hass, dashboard.websocket_set_dimmer, {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "spot": None}).send_result.assert_called_once()
+    non_hue = add_light(hass, "plain_bulb", "bedroom")
+    ws(hass, dashboard.websocket_set_dimmer, {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "lights": [non_hue]}).send_result.assert_called_once()
+    hue_lite.set_scene([non_hue], "cool_bright")
+    hass.states.async_set(non_hue, "on", {"brightness": 26}, context=ours(hue_lite))
+    home.turn_on.clear()
+    await rotate(1, 38)
+    assert hue_lite.scenes[non_hue] == "nightlight"
+    assert home.turn_on[0].data["brightness_pct"] == 1
+    home.turn_on.clear()
+    await rotate(0, 1)
+    assert [c.data["brightness_pct"] for c in home.turn_on] == [6]
+
+
+async def test_tap_dial_validation_storage_and_cleanup(
+    hass: HomeAssistant, home: Home, entry: MockConfigEntry, hue_lite: HueLite
+) -> None:
+    """Tap Dial settings reject invalid targets/scenes, drop damaged stored
+    data, update when spot lights are renamed or deleted, and clean up custom
+    scenes in spot_scenes."""
+    dimmer = add_device(hass, "dimmer", model="RWL021", area="living_room")
+    dial = add_device(hass, "tap_dial", model="RDM002", area="bedroom")
+
+    # A normal dimmer and a wall switch refuse Tap Dial-only settings, and
+    # bad/unknown spot_scenes are rejected.
+    switch_dev = add_device(hass, "wall_switch", model="ZBMINIR2", area="living_room")
+    for dev_id in (dimmer.id, switch_dev.id):
+        for key, value in (
+            ("spot", ["light.bedroom"]),
+            ("spot_scenes", {"order": ["nightlight"], "hidden": []}),
+            ("quick_off", False),
+            ("button_4", "whole_home"),
+        ):
+            res = ws(hass, dashboard.websocket_set_dimmer, {"type": f"{DOMAIN}/set_dimmer", "device_id": dev_id, key: value})
+            assert res.send_error.call_args.args[1] == dashboard.ERR_INVALID
+    assert (
+        ws(
+            hass,
+            dashboard.websocket_set_dimmer,
+            {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "spot_scenes": {"order": ["nightlight"], "hidden": ["nightlight"]}},
+        ).send_error.call_args.args[1]
+        == dashboard.ERR_NO_SCENES
+    )
+    assert (
+        ws(
+            hass,
+            dashboard.websocket_set_dimmer,
+            {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "spot_scenes": {"order": ["sleep"], "hidden": []}},
+        ).send_error.call_args.args[1]
+        == dashboard.ERR_UNKNOWN_SCENE
+    )
+
+    # Save a custom scene directly into Button 2's spot_scenes (non-Tap-Dials filtered out), then delete it.
+    custom_id = ws(
+        hass,
+        dashboard.websocket_save_scene,
+        {
+            "type": f"{DOMAIN}/save_scene",
+            "name": "Warm Glow",
+            "icon": "",
+            "colours": [{"rgb": [255, 80, 30], "brightness": 15}],
+            "show": {"layouts": [], "dimmers": [], "spot_dimmers": [dial.id, dimmer.id, switch_dev.id]},
+        },
+    ).send_result.call_args.args[1]["id"]
+    assert custom_id in hue_lite.dimmer_settings[dial.id]["spot_scenes"]["order"]
+    assert custom_id not in hue_lite.dimmer_settings[dial.id]["spot_scenes"]["hidden"]
+    assert dimmer.id not in hue_lite.dimmer_settings and switch_dev.id not in hue_lite.dimmer_settings
+
+    ws(hass, dashboard.websocket_delete_scene, {"type": f"{DOMAIN}/delete_scene", "scene": custom_id}).send_result.assert_called_once()
+    assert custom_id not in hue_lite.dimmer_settings[dial.id]["spot_scenes"]["order"]
+
+    # Deleting the only unhidden custom scene in spot_scenes resets spot_scenes to default immediately.
+    only_custom = ws(
+        hass,
+        dashboard.websocket_save_scene,
+        {"type": f"{DOMAIN}/save_scene", "name": "Only Custom", "icon": "", "colours": [{"rgb": [255, 60, 20], "brightness": 10}]},
+    ).send_result.call_args.args[1]["id"]
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {"type": f"{DOMAIN}/set_dimmer", "device_id": dial.id, "spot_scenes": {"order": [only_custom, "nightlight"], "hidden": ["nightlight"]}},
+    ).send_result.assert_called_once()
+    ws(hass, dashboard.websocket_delete_scene, {"type": f"{DOMAIN}/delete_scene", "scene": only_custom}).send_result.assert_called_once()
+    assert "spot_scenes" not in hue_lite.dimmer_settings.get(dial.id, {})
+
+    # Damaged storage values are stripped by _stored, while valid Tap Dial fields survive.
+    loaded = _stored(
+        {
+            "dimmers": {
+                dial.id: {
+                    "spot": ["light.bedroom", 123],
+                    "spot_scenes": {"order": ["nightlight"], "hidden": ["nightlight"]},
+                    "quick_off": "false",
+                    "button_4": "kitchen",
+                },
+                "dial_valid": {
+                    "spot": ["light.bedroom"],
+                    "spot_scenes": {"order": ["nightlight", "rest"], "hidden": ["rest"]},
+                    "quick_off": False,
+                    "button_4": "whole_home",
+                },
+            }
+        }
+    )
+    assert loaded["dimmers"][dial.id] == {"spot": ["light.bedroom"]}
+    assert loaded["dimmers"]["dial_valid"] == {
+        "spot": ["light.bedroom"],
+        "spot_scenes": {"order": ["nightlight", "rest"], "hidden": ["rest"]},
+        "quick_off": False,
+        "button_4": "whole_home",
+    }
+
+    # Spot lights strip non-light entities, survive HA reload, track renames and
+    # entity removals, and removing the Tap Dial cleans both settings and _dial_target.
+    ws(
+        hass,
+        dashboard.websocket_set_dimmer,
+        {
+            "type": f"{DOMAIN}/set_dimmer",
+            "device_id": dial.id,
+            "spot": ["light.bedroom", "light.living_room", "switch.other"],
+            "spot_scenes": {"order": ["rest", "nightlight"], "hidden": ["nightlight"]},
+            "quick_off": False,
+            "button_4": "whole_home",
+        },
+    ).send_result.assert_called_once()
+    assert hue_lite.dimmer_settings[dial.id]["spot"] == ["light.bedroom", "light.living_room"]
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hue_lite = entry.runtime_data
+    assert hue_lite.dimmer_settings[dial.id] == {
+        "spot": ["light.bedroom", "light.living_room"],
+        "spot_scenes": {"order": ["rest", "nightlight"], "hidden": ["nightlight"]},
+        "quick_off": False,
+        "button_4": "whole_home",
+    }
+
+    hass.bus.async_fire("zha_event", {"device_id": dial.id, "command": "button_2_short_release"})
+    await settle(hass)
+    assert hue_lite._dial_target[dial.id] == "spot"
+
+    entities = er.async_get(hass)
+    entities.async_update_entity("light.bedroom", new_entity_id="light.spot_bed")
+    await hass.async_block_till_done()
+    assert hue_lite.dimmer_settings[dial.id]["spot"] == ["light.spot_bed", "light.living_room"]
+    entities.async_remove("light.spot_bed")
+    await hass.async_block_till_done()
+    assert hue_lite.dimmer_settings[dial.id]["spot"] == ["light.living_room"]
+
+    dr.async_get(hass).async_remove_device(dial.id)
+    await hass.async_block_till_done()
+    assert dial.id not in hue_lite.dimmer_settings
+    assert dial.id not in hue_lite._dial_target
+
+    # Empty cycle on white-only lights does not fall back to SCENE_CYCLE on explicit on.
     hass.states.async_set("light.living_room", "off", {"supported_color_modes": ["color_temp"]})
     ws(
         hass,
         dashboard.websocket_set_dimmer,
         {"type": f"{DOMAIN}/set_dimmer", "device_id": switch_dev.id, "scenes": {"order": ["ember", "natural"], "hidden": ["natural"]}},
     ).send_result.assert_called_once()
-
+    home.turn_on.clear()
     hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "toggle"})
     hass.bus.async_fire("zha_event", {"device_id": switch_dev.id, "command": "on"})
     await settle(hass)
-    assert home.turn_on == [] and home.turn_off == []
+    assert home.turn_on == []

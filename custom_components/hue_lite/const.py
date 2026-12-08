@@ -89,6 +89,13 @@ DIMMER_COMMANDS: Final = frozenset(
 SWITCH_MODEL: Final = "ZBMINIR2"
 SWITCH_COMMANDS: Final = frozenset({"toggle", "on", "off"})
 
+# Philips Hue Tap Dial Switches (RDM002) through ZHA.
+TAP_DIAL_MODEL: Final = "RDM002"
+TAP_DIAL_BUTTONS: Final = frozenset(
+    {"button_1_short_release", "button_2_short_release", "button_3_short_release", "button_4_short_release"}
+)
+TAP_DIAL_ROTATE: Final = "step_with_on_off"
+
 # Sent when the dashboards' shared settings change (scenes, dimmers).
 SIGNAL_SHARED: Final = f"{DOMAIN}_shared"
 

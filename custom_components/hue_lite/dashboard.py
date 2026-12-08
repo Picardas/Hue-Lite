@@ -132,6 +132,10 @@ def websocket_config(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     connection.send_result(msg["id"], _config(hue_lite))
 
 
+_DIMMER_NAMES = {"dimmer": "Hue dimmer", "switch": "Wall switch", "tap_dial": "Tap dial"}
+_TAP_DIAL_FIELDS = ("spot", "spot_scenes", "quick_off", "button_4")
+
+
 @callback
 def _config(hue_lite: HueLite) -> dict[str, Any]:
     """What the dashboard needs: the role labels, the labels it can show
@@ -171,7 +175,7 @@ def _config(hue_lite: HueLite) -> dict[str, Any]:
             {
                 "id": device.id,
                 "kind": kind,
-                "name": device.name_by_user or device.name or ("Wall switch" if kind == "switch" else "Hue dimmer"),
+                "name": device.name_by_user or device.name or _DIMMER_NAMES[kind],
                 "area_id": device.area_id,
             }
             for device in devices.devices
@@ -257,32 +261,37 @@ def websocket_set_scenes(hass: HomeAssistant, connection: websocket_api.ActiveCo
         vol.Required("device_id"): str,
         vol.Optional("lights"): vol.Any(None, vol.All(cv.entity_ids, vol.Length(max=100))),
         vol.Optional("scenes"): SCENE_SET,
+        vol.Optional("spot"): vol.Any(None, vol.All(cv.entity_ids, vol.Length(max=100))),
+        vol.Optional("spot_scenes"): SCENE_SET,
+        vol.Optional("quick_off"): bool,
+        vol.Optional("button_4"): vol.In(("other_rooms", "whole_home")),
     }
 )
 @websocket_api.require_admin
 @_with_hue_lite
 def websocket_set_dimmer(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any], hue_lite: HueLite) -> None:
-    """Choose the lights a Hue dimmer controls (none: its area) or the scenes
-    its On button steps through (None: the default), which must leave at
-    least one shown. Admins only: a dimmer controls lights for whoever
-    presses it."""
+    """Choose the lights and scenes a dimmer, wall switch or Tap Dial controls
+    (Admins only: a switch controls lights for whoever presses it)."""
     device = dr.async_get(hass).async_get(msg["device_id"])
-    if device is None or not is_dimmer(device):
-        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That isn't a Hue dimmer or wall switch")
+    if device is None or (kind := dimmer_kind(device)) is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "That isn't a Hue dimmer, Tap Dial or wall switch")
         return
-    if not _known(hue_lite, msg.get("scenes")):
+    if kind != "tap_dial" and any(key in msg for key in _TAP_DIAL_FIELDS):
+        connection.send_error(msg["id"], ERR_INVALID, "Only a Tap Dial has those settings")
+        return
+    if not _known(hue_lite, msg.get("scenes")) or not _known(hue_lite, msg.get("spot_scenes")):
         connection.send_error(msg["id"], ERR_UNKNOWN_SCENE, "There's no such scene")
         return
-    if lights := msg.get("lights"):
-        lights = [light for light in lights if light.startswith(f"{LIGHT}.")]
-    changes = {key: msg[key] for key in ("lights", "scenes") if key in msg}
-    if changes.get("scenes"):
-        changes["scenes"] = scenes = scene_set(changes["scenes"], hue_lite.tile_scenes(), more=False)
-        if not set(scenes["order"]) - set(scenes["hidden"]):
-            connection.send_error(msg["id"], ERR_NO_SCENES, "A dimmer needs at least one scene to step through")
-            return
-    if "lights" in changes:
-        changes["lights"] = lights or None
+    changes = {key: msg[key] for key in ("lights", "scenes", *_TAP_DIAL_FIELDS) if key in msg}
+    for key in ("scenes", "spot_scenes"):
+        if changes.get(key):
+            changes[key] = scenes = scene_set(changes[key], hue_lite.tile_scenes(), more=False)
+            if not set(scenes["order"]) - set(scenes["hidden"]):
+                connection.send_error(msg["id"], ERR_NO_SCENES, "A switch needs at least one scene to step through")
+                return
+    for key in ("lights", "spot"):
+        if key in changes:
+            changes[key] = [light for light in (changes[key] or ()) if light.startswith(f"{LIGHT}.")] or None
     hue_lite.set_dimmer(device.id, **changes)
     connection.send_result(msg["id"])
 
@@ -332,12 +341,13 @@ def _may_edit_shared(connection: websocket_api.ActiveConnection, hue_lite: HueLi
 
 
 def _on_a_dimmer(hue_lite: HueLite, scene_id: str) -> bool:
-    """Whether some Hue dimmer's On button steps through one of your own
-    scenes (it's in the dimmer's scenes, and not hidden there)."""
+    """Whether some Hue dimmer's or Tap Dial's cycle steps through one of
+    your own scenes (it's in its scenes or spot scenes, and not hidden there)."""
     return any(
         scene_id in scenes["order"] and scene_id not in scenes["hidden"]
         for settings in hue_lite.dimmer_settings.values()
-        if (scenes := settings.get("scenes"))
+        for key in ("scenes", "spot_scenes")
+        if (scenes := settings.get(key))
     )
 
 
@@ -366,6 +376,7 @@ def _why_not_change(connection: websocket_api.ActiveConnection, hue_lite: HueLit
         vol.Optional("show"): {
             vol.Optional("layouts", default=list): vol.All([vol.All(str, vol.Length(1, 255))], vol.Length(max=100)),
             vol.Optional("dimmers", default=list): vol.All([str], vol.Length(max=20)),
+            vol.Optional("spot_dimmers", default=list): vol.All([str], vol.Length(max=20)),
         },
     }
 )
@@ -413,6 +424,11 @@ def websocket_save_scene(hass: HomeAssistant, connection: websocket_api.ActiveCo
         "layouts": [k for k in keys if k in hue_lite.layouts or k in new],
         "dimmers": [
             d for d in show.get("dimmers", []) if connection.user.is_admin and (device := devices.async_get(d)) and is_dimmer(device)
+        ],
+        "spot_dimmers": [
+            d
+            for d in show.get("spot_dimmers", [])
+            if connection.user.is_admin and (device := devices.async_get(d)) and dimmer_kind(device) == "tap_dial"
         ],
     }
     connection.send_result(msg["id"], {"id": hue_lite.save_custom_scene(scene_id, scene, show)})

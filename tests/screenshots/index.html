@@ -166,7 +166,10 @@
         forest: { rgb_colors: [[77, 255, 102], [129, 255, 83], [177, 255, 97], [215, 255, 78], [255, 225, 82]] },
         moonlight: { rgb_colors: [[255, 206, 118], [255, 249, 219], [193, 213, 255], [255, 180, 186], [209, 170, 255]] },
       },
-      dimmers: [{ id: "dimmer_living", name: "Living room dimmer", area_id: "living_room" }, { id: "dimmer_bedroom", name: "Bedside dimmer", area_id: "bedroom" }],
+      dimmers: [
+        { id: "dimmer_living", kind: "dimmer", name: "Living room dimmer", area_id: "living_room" },
+        { id: "dimmer_bedroom", kind: "dimmer", name: "Bedside dimmer", area_id: "bedroom" },
+      ],
       add_dashboard: false,
     };
 
@@ -182,6 +185,7 @@
       layouts: { kitchen: { order: ["golden_hour", "relax", "natural", "read", "energize", "cool_bright", "rest", "nightlight", "ember", "nebula", "aurora", "forest", "moonlight"], hidden: ["aurora", "forest", "nightlight"] } },
       dimmers: { dimmer_living: { lights: ["light.living_room", "light.floor_lamp"], scenes: { order: ["natural", "relax", "golden_hour", "rest", "nightlight"], hidden: [] } } },
       dimmer_default: { order: ["natural", "energize", "cool_bright", "read", "relax", "rest", "nightlight", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"], hidden: ["golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"] },
+      spot_default: { order: ["nightlight", "rest", "relax", "read", "cool_bright", "energize", "natural", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"], hidden: ["read", "cool_bright", "energize", "natural", "golden_hour", "nebula", "aurora", "ember", "forest", "moonlight"] },
     };
 
     window.hass = {

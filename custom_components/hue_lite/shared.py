@@ -23,6 +23,13 @@ TILE_SCENES = frozenset({NATURAL, *PRESETS, *PALETTES})
 # edits them): Natural light and the presets, as Hue's On button cycles.
 DIMMER_DEFAULT = {"order": [*SCENE_CYCLE, *PALETTES], "hidden": list(PALETTES)}
 
+# A Tap Dial's spot/bedside scenes until they're set: warm low-glare scenes
+# starting with Nightlight (Rest and Relax after it), everything else hidden.
+SPOT_DEFAULT = {
+    "order": ["nightlight", "rest", "relax", "read", "cool_bright", "energize", NATURAL, *PALETTES],
+    "hidden": ["read", "cool_bright", "energize", NATURAL, *PALETTES],
+}
+
 # Your own scenes: their ids start with this, and there are at most this many.
 CUSTOM_PREFIX = "custom_"
 MAX_CUSTOM = 50
@@ -110,13 +117,20 @@ def _showing(setup: dict[str, list[str]], scene_id: str) -> dict[str, list[str]]
 
 def stored_dimmer(value: dict[str, Any], tiles: frozenset[str] | set[str]) -> dict[str, Any]:
     """A stored dimmer's settings: the lights it controls and its scenes,
-    whichever are set (scenes with none shown aren't: it has to step through
-    one)."""
+    plus any Tap Dial spot lights, spot scenes, quick-off setting and Button 4
+    target, whichever are set (scenes with none shown aren't: it has to step
+    through one)."""
     found: dict[str, Any] = {}
-    if isinstance(lights := value.get("lights"), list) and (lights := [x for x in lights if isinstance(x, str)]):
-        found["lights"] = lights
-    if (setup := scene_set(value.get("scenes"), tiles, more=False)) and set(setup["order"]) - set(setup["hidden"]):
-        found["scenes"] = setup
+    for key in ("lights", "spot"):
+        if isinstance(chosen := value.get(key), list) and (chosen := [x for x in chosen if isinstance(x, str)]):
+            found[key] = chosen
+    for key in ("scenes", "spot_scenes"):
+        if (setup := scene_set(value.get(key), tiles, more=False)) and set(setup["order"]) - set(setup["hidden"]):
+            found[key] = setup
+    if value.get("quick_off") is False:
+        found["quick_off"] = False
+    if value.get("button_4") == "whole_home":
+        found["button_4"] = "whole_home"
     return found
 
 
@@ -133,6 +147,7 @@ class SharedSettings:
             "layouts": self.layouts,
             "dimmers": self.dimmer_settings,
             "dimmer_default": DIMMER_DEFAULT,
+            "spot_default": SPOT_DEFAULT,
             "custom": {
                 scene_id: {**scene, "rgb_colors": [rgb_color((x, y)) for x, y, _ in scene["colours"]]}
                 for scene_id, scene in self.custom.items()
@@ -156,9 +171,13 @@ class SharedSettings:
         if new:
             for key in (show or {}).get("layouts", []):
                 self.layouts[key] = _showing(self.layouts.get(key, {"order": DEFAULT_ORDER, "hidden": []}), scene_id)
-            for device_id in (show or {}).get("dimmers", []):
-                settings = self.dimmer_settings.setdefault(device_id, {})
-                settings["scenes"] = _showing(settings.get("scenes", DIMMER_DEFAULT), scene_id)
+            for key, default, dimmers_key in (
+                ("scenes", DIMMER_DEFAULT, "dimmers"),
+                ("spot_scenes", SPOT_DEFAULT, "spot_dimmers"),
+            ):
+                for device_id in (show or {}).get(dimmers_key, []):
+                    settings = self.dimmer_settings.setdefault(device_id, {})
+                    settings[key] = _showing(settings.get(key, default), scene_id)
         else:
             lights = self.in_scene(scene_id)
             on = self.on(lights)
@@ -175,10 +194,20 @@ class SharedSettings:
         del self.custom[scene_id]
         self._custom_changed()
         self.set_scene(self.in_scene(scene_id), "")
-        for setup in [*self.layouts.values(), *(s["scenes"] for s in self.dimmer_settings.values() if "scenes" in s)]:
+        setups = [
+            *self.layouts.values(),
+            *(s[key] for s in self.dimmer_settings.values() for key in ("scenes", "spot_scenes") if key in s),
+        ]
+        for setup in setups:
             for key in ("order", "hidden", "more"):
                 if key in setup:
                     setup[key] = [s for s in setup[key] if s != scene_id]
+        for device_id, settings in list(self.dimmer_settings.items()):
+            for key in ("scenes", "spot_scenes"):
+                if (setup := settings.get(key)) and not (set(setup["order"]) - set(setup["hidden"])):
+                    del settings[key]
+            if not settings:
+                del self.dimmer_settings[device_id]
         self._shared_changed()
 
     @callback
@@ -193,11 +222,15 @@ class SharedSettings:
 
     @callback
     def set_dimmer(self, device_id: str, **changes: Any) -> None:
-        """Change a dimmer's `lights` (the ones it controls instead of its
-        area) or `scenes` ({order, hidden}); None, or no lights, goes back to
-        the default."""
+        """Change a dimmer's settings (`lights`, `scenes`, or a Tap Dial's
+        `spot`, `spot_scenes`, `quick_off` and `button_4`); None, an empty list,
+        or a setting's default goes back to the default."""
         settings = {**self.dimmer_settings.get(device_id, {}), **changes}
-        settings = {key: value for key, value in settings.items() if value}
+        if settings.get("quick_off") is True:
+            settings.pop("quick_off", None)
+        if settings.get("button_4") == "other_rooms":
+            settings.pop("button_4", None)
+        settings = {key: value for key, value in settings.items() if value is not None and value != [] and value != {}}
         if settings:
             self.dimmer_settings[device_id] = settings
         else:
@@ -229,13 +262,32 @@ class SharedSettings:
             return self.lights({ATTR_ENTITY_ID: chosen})
         return self.lights({ATTR_AREA_ID: [device.area_id]}) if device.area_id else []
 
-    def dimmer_cycle(self, device_id: str, lights: list[str]) -> list[str]:
-        """The scenes a dimmer's On button steps through, in order. With
-        none of its lights able to show colour, not the built-in colour
-        scenes, which its card doesn't show either."""
-        scenes = self.dimmer_settings.get(device_id, {}).get("scenes", DIMMER_DEFAULT)
+    def _cycle(self, device_id: str, lights: list[str], key: str, default: dict[str, list[str]]) -> list[str]:
+        scenes = self.dimmer_settings.get(device_id, {}).get(key, default)
         white = not any(self.sender.has_colour(light) for light in lights)
         return [scene for scene in scenes["order"] if scene not in scenes["hidden"] and not (white and scene in PALETTES)]
+
+    def dimmer_cycle(self, device_id: str, lights: list[str]) -> list[str]:
+        """The scenes a dimmer's On (or Tap Dial's button 1) steps through, in
+        order. With none of its lights able to show colour, not the built-in
+        colour scenes, which its card doesn't show either."""
+        return self._cycle(device_id, lights, "scenes", DIMMER_DEFAULT)
+
+    def spot_lights(self, device: dr.DeviceEntry) -> list[str]:
+        """The spot/bedside lights chosen for a Tap Dial (none until chosen)."""
+        if chosen := self.dimmer_settings.get(device.id, {}).get("spot"):
+            return self.lights({ATTR_ENTITY_ID: chosen})
+        return []
+
+    def spot_cycle(self, device_id: str, lights: list[str]) -> list[str]:
+        """The scenes a Tap Dial's button 2 (spot/bedside) steps through, in order."""
+        return self._cycle(device_id, lights, "spot_scenes", SPOT_DEFAULT)
+
+    def other_room_lights(self, device: dr.DeviceEntry) -> list[str]:
+        """Every light in the house except the ones controlled by this Tap
+        Dial's Button 1 (room) or Button 2 (spot)."""
+        own = set(self.dimmer_lights(device)) | set(self.spot_lights(device))
+        return [light for light in self.lights() if light not in own]
 
     def tile_scenes(self) -> set[str]:
         """Every scene with a tile: the built-in ones and your own."""
@@ -243,11 +295,18 @@ class SharedSettings:
 
     def _rename_in_dimmers(self, old: str, new: str | None) -> None:
         """A light chosen for a dimmer has a new entity id, or with None is
-        deleted (a dimmer left with none controls its area again)."""
+        deleted (a dimmer left with none goes back to its default)."""
         for device_id, settings in list(self.dimmer_settings.items()):
-            if old in (chosen := settings.get("lights", [])):
-                lights = list(dict.fromkeys(new if x == old else x for x in chosen)) if new else [x for x in chosen if x != old]
-                self.set_dimmer(device_id, lights=lights)
+            updates: dict[str, Any] = {}
+            for key in ("lights", "spot"):
+                if old in (chosen := settings.get(key, [])):
+                    updates[key] = (
+                        list(dict.fromkeys(new if x == old else x for x in chosen))
+                        if new
+                        else [x for x in chosen if x != old]
+                    )
+            if updates:
+                self.set_dimmer(device_id, **updates)
 
     def _rename_in_layouts(self, old: str, new: str | None) -> None:
         """A light shown on its own (in a room with several, whose scenes are

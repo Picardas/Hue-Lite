@@ -320,7 +320,7 @@
       "",
       "**Dimming & colour**: slide any light or room to dim while keeping it in its scene (Natural light keeps following the sun, a colour scene keeps drifting). Hold any bar for its light dialog (colour and warmth). Dimming a light during its wake-up stops its sunrise there.",
       "",
-      "**Hue dimmers & wall switches** control the lights in their area, or the ones chosen on the Dimmers card: a Hue dimmer's On steps through its scenes, Off turns them off, and Up/Down dim them; a SONOFF ZBMINIR2 wall switch (in detached relay mode) toggles them on and off, and quick flips within 4 seconds step through its scenes.",
+      "**Hue dimmers, Tap Dials & wall switches** control the lights in their area, or the ones chosen on the Dimmers card: a Hue dimmer's On steps through its scenes, Off turns them off, and Up/Down dim them; a SONOFF ZBMINIR2 wall switch (in detached relay mode) toggles them on and off, with quick flips within 4 seconds stepping scenes; a Hue Tap Dial (RDM002) toggles Button 1 (room) and Button 2 (bedside/spot, Nightlight by default), Button 3 turns both off, Button 4 turns off the rest of the house (or whole home), and its rotary dial dims whichever button was used last—waking from off or twisting Down at 1% into Nightlight at raw brightness 1.",
       "",
       `**Adding a light**: give it an area, and the labels for the routines it should join (on the light, its device or its area). It appears here on the next reload. To keep a light out of all of this (e.g. one run by its own motion sensor), give it the *${label("exclude")}* label.`,
     ].join("\n");
@@ -1242,7 +1242,9 @@
   function setDimmer(hass, deviceId, changes) {
     changeShared(hass, { type: "set_dimmer", device_id: deviceId, ...changes }, (data) => {
       const settings = { ...data.dimmers[deviceId], ...changes };
-      for (const key of Object.keys(settings)) if (!settings[key] || settings[key].length === 0) delete settings[key];
+      if (settings.quick_off === true) delete settings.quick_off;
+      if (settings.button_4 === "other_rooms") delete settings.button_4;
+      for (const key of Object.keys(settings)) if (settings[key] == null || settings[key].length === 0) delete settings[key];
       if (Object.keys(settings).length) data.dimmers[deviceId] = settings;
       else delete data.dimmers[deviceId];
     });
@@ -2078,12 +2080,17 @@
     _validate(config) {
       if (!Array.isArray(config.dimmers)) throw new Error("dimmers is required");
       this._sets = new Map();
+      this._spotSets = new Map();
+      this._dialTargets = new Map();
       this._editing = null;
       this._picking = new Set();
     }
 
     _blocksConfig() {
-      return this._config.dimmers.map((d) => ({ ...d, icon: d.kind === "switch" ? "mdi:light-switch" : "mdi:remote" }));
+      return this._config.dimmers.map((d) => ({
+        ...d,
+        icon: d.kind === "switch" ? "mdi:light-switch" : d.kind === "tap_dial" ? "mdi:dialpad" : "mdi:remote",
+      }));
     }
 
     get _admin() {
@@ -2101,28 +2108,97 @@
       return this._config.lights.filter((l) => area && areaOf(this._hass || {}, this._hass?.entities?.[l] || { entity_id: l }) === area);
     }
 
+    _spotControls(id) {
+      return this._settings(id).spot || [];
+    }
+
+    _stepDim(targets, delta, floor = 10) {
+      if (!targets.length) return;
+      const on = targets.map((id) => this._hass?.states[id]).filter((s) => s?.state === "on");
+      const b = on.map((s) => s.attributes.brightness).filter((v) => typeof v === "number");
+      const cur = b.length ? Math.round((b.reduce((a, x) => a + x, 0) / b.length / 255) * 100) : 50;
+      this._hass.callService(DOMAIN, "set_brightness", { brightness_pct: Math.min(100, Math.max(floor, cur + delta)) }, { entity_id: targets });
+    }
+
+    _lightChips(container, areaId, onToggle, datasetKey) {
+      const sorted = [...this._config.lights].sort((a, b) => {
+        const inA = areaId && areaOf(this._hass || {}, this._hass?.entities?.[a] || { entity_id: a }) === areaId ? 0 : 1;
+        const inB = areaId && areaOf(this._hass || {}, this._hass?.entities?.[b] || { entity_id: b }) === areaId ? 0 : 1;
+        return inA - inB;
+      });
+      for (const light of sorted) {
+        const chip = document.createElement("button");
+        chip.className = "chip";
+        chip.dataset[datasetKey] = light;
+        chip.innerHTML = `<ha-icon icon="mdi:check"></ha-icon><span></span>`;
+        onActivate(chip, () => onToggle(light));
+        container.appendChild(chip);
+      }
+    }
+
+    _makeSceneSet(d, field, defaultField, show, hint) {
+      const editKey = field === "scenes" ? d.id : `${d.id}:spot`;
+      return new SceneSet(this, this._config.scenes, {
+        save: (scenes) => setDimmer(this._hass, d.id, { [field]: scenes }),
+        edit: () => {
+          this._editing = this._editing === editKey ? null : editKey;
+          this._arrange();
+        },
+        editor: (config) => openSceneEditor(this._hass, config, show),
+        hint,
+        resetTitle: "Back to the default scenes; your own scenes stay as they are",
+        usual: () => shared.data?.[defaultField] || { order: [], hidden: [] },
+        keepOne: "A switch needs at least one scene to step through",
+        numbered: true,
+      });
+    }
+
     // Physical device graphic + Controls chips + numbered scene cycle.
     _fillBody(render, body, d) {
       const isSwitch = d.kind === "switch";
+      const isDial = d.kind === "tap_dial";
       body.innerHTML = `
         <div class="dimmer-top">
-          <div class="remote">
+          <div class="remote${isDial ? " remote-dial" : ""}">
             ${isSwitch
               ? `<button class="r-btn r-toggle primary" title="Toggle lights (quick flips step through scenes)"><span>I / O</span><small class="step-label">Toggle</small></button>`
-              : `<button class="r-btn r-on primary" title="Press ON: step through scenes"><span>I · ON</span><small class="step-label">Next</small></button>
-                 <button class="r-btn r-up" title="Dim brighter"><span>☀ +</span><small>Dim +</small></button>
-                 <button class="r-btn r-down" title="Dim dimmer"><span>☀ −</span><small>Dim −</small></button>
-                 <button class="r-btn r-off" title="Turn lights off"><span>O · OFF</span><small>Off</small></button>`}
+              : isDial
+                ? `<div class="dial-grid">
+                     <button class="r-btn r-b1 primary" title="Button 1: room scenes"><span>1 · Room</span><small class="step-label">Room</small></button>
+                     <button class="r-btn r-b2" title="Button 2: bedside / spot scenes"><span>2 · Spot</span><small class="spot-step-label">Spot</small></button>
+                     <button class="r-btn r-b3" title="Button 3: turn room and spot off"><span>3 · Off</span><small>Both off</small></button>
+                     <button class="r-btn r-b4" title="Button 4: turn other rooms off"><span>4 · Rest</span><small class="b4-label">Others</small></button>
+                   </div>
+                   <div class="dial-ring">
+                     <button class="r-btn r-dial-down" title="Turn dial dimmer"><span>☀ −</span><small>Dial −</small></button>
+                     <button class="r-btn r-dial-up" title="Turn dial brighter"><span>☀ +</span><small>Dial +</small></button>
+                   </div>`
+                : `<button class="r-btn r-on primary" title="Press ON: step through scenes"><span>I · ON</span><small class="step-label">Next</small></button>
+                   <button class="r-btn r-up" title="Dim brighter"><span>☀ +</span><small>Dim +</small></button>
+                   <button class="r-btn r-down" title="Dim dimmer"><span>☀ −</span><small>Dim −</small></button>
+                   <button class="r-btn r-off" title="Turn lights off"><span>O · OFF</span><small>Off</small></button>`}
           </div>
           <div class="dimmer-controls">
-            <div class="label">Controls</div>
-            <div class="chips">
+            <div class="label">${isDial ? "Button 1 · Room" : "Controls"}</div>
+            <div class="chips room-chips">
               <button class="chip area"><ha-icon icon="mdi:check"></ha-icon><span></span></button>
               <button class="chip pick-toggle"><span>Choose lights…</span></button>
             </div>
+            ${isDial ? `
+              <div class="label">Button 2 · Bedside / spot</div>
+              <div class="chips spot-chips">
+                <button class="chip spot-none"><ha-icon icon="mdi:check"></ha-icon><span>None until chosen</span></button>
+                <button class="chip spot-pick-toggle"><span>Choose lights…</span></button>
+              </div>
+              <div class="label">Button 4 & options</div>
+              <div class="chips dial-options">
+                <button class="chip" data-b4="other_rooms"><ha-icon icon="mdi:check"></ha-icon><span>Other rooms</span></button>
+                <button class="chip" data-b4="whole_home"><ha-icon icon="mdi:check"></ha-icon><span>Whole home</span></button>
+                <button class="chip quick-off"><ha-icon icon="mdi:check"></ha-icon><span>Quick-off after 4s</span></button>
+              </div>` : ""}
           </div>
         </div>
-        <div class="label">${isSwitch ? "Quick flips step through" : "On steps through"}</div>`;
+        <div class="label">${isDial ? "Button 1 steps through" : isSwitch ? "Quick flips step through" : "On steps through"}</div>`;
       if (isSwitch) {
         onActivate(body.querySelector(".r-toggle"), () => {
           const targets = this._controls(d.id);
@@ -2131,20 +2207,44 @@
           if (anyOn) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
           else this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
         });
+      } else if (isDial) {
+        onActivate(body.querySelector(".r-b1"), () => {
+          this._dialTargets.set(d.id, "room");
+          const targets = this._controls(d.id);
+          if (targets.length) this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
+        });
+        onActivate(body.querySelector(".r-b2"), () => {
+          this._dialTargets.set(d.id, "spot");
+          const targets = this._spotControls(d.id);
+          if (targets.length) this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
+        });
+        onActivate(body.querySelector(".r-b3"), () => {
+          const targets = [...new Set([...this._controls(d.id), ...this._spotControls(d.id)])];
+          if (targets.length) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
+        });
+        onActivate(body.querySelector(".r-b4"), () => {
+          const own = new Set([...this._controls(d.id), ...this._spotControls(d.id)]);
+          const targets = this._settings(d.id).button_4 === "whole_home"
+            ? this._config.lights
+            : this._config.lights.filter((l) => !own.has(l));
+          if (targets.length) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
+        });
+        const dialTargets = () => {
+          if (this._dialTargets.get(d.id) === "spot") {
+            const spot = this._spotControls(d.id);
+            if (spot.length) return spot;
+          }
+          return this._controls(d.id);
+        };
+        onActivate(body.querySelector(".r-dial-up"), () => this._stepDim(dialTargets(), 15, 1));
+        onActivate(body.querySelector(".r-dial-down"), () => this._stepDim(dialTargets(), -15, 1));
       } else {
         onActivate(body.querySelector(".r-on"), () => {
           const targets = this._controls(d.id);
           if (targets.length) this._hass.callService(DOMAIN, "next_scene", {}, { entity_id: targets });
         });
-        const stepDim = (delta) => {
-          const targets = this._controls(d.id);
-          const on = targets.map((id) => this._hass?.states[id]).filter((s) => s?.state === "on");
-          const b = on.map((s) => s.attributes.brightness).filter((v) => typeof v === "number");
-          const cur = b.length ? Math.round((b.reduce((a, x) => a + x, 0) / b.length / 255) * 100) : 50;
-          if (targets.length) this._hass.callService(DOMAIN, "set_brightness", { brightness_pct: Math.min(100, Math.max(10, cur + delta)) }, { entity_id: targets });
-        };
-        onActivate(body.querySelector(".r-up"), () => stepDim(10));
-        onActivate(body.querySelector(".r-down"), () => stepDim(-10));
+        onActivate(body.querySelector(".r-up"), () => this._stepDim(this._controls(d.id), 10));
+        onActivate(body.querySelector(".r-down"), () => this._stepDim(this._controls(d.id), -10));
         onActivate(body.querySelector(".r-off"), () => {
           const targets = this._controls(d.id);
           if (targets.length) this._hass.callService("light", "turn_off", {}, { entity_id: targets });
@@ -2157,54 +2257,79 @@
         else this._picking.add(d.id);
         this._arrange();
       });
-      const chips = body.querySelector(".chips");
-      const sorted = [...this._config.lights].sort((a, b) => {
-        const inA = d.area_id && areaOf(this._hass || {}, this._hass?.entities?.[a] || { entity_id: a }) === d.area_id ? 0 : 1;
-        const inB = d.area_id && areaOf(this._hass || {}, this._hass?.entities?.[b] || { entity_id: b }) === d.area_id ? 0 : 1;
-        return inA - inB;
-      });
-      for (const light of sorted) {
-        const chip = document.createElement("button");
-        chip.className = "chip";
-        chip.dataset.id = light;
-        chip.innerHTML = `<ha-icon icon="mdi:check"></ha-icon><span></span>`;
-        onActivate(chip, () => {
-          const chosen = this._settings(d.id).lights || [];
-          const lights = chosen.includes(light) ? chosen.filter((l) => l !== light) : [...chosen, light];
-          setDimmer(this._hass, d.id, { lights: lights.length ? lights : null });
-        });
-        chips.appendChild(chip);
-      }
-      const set = new SceneSet(this, this._config.scenes, {
-        save: (scenes) => setDimmer(this._hass, d.id, { scenes }),
-        edit: () => {
-          this._editing = this._editing === d.id ? null : d.id;
-          this._arrange();
-        },
-        editor: (config) => openSceneEditor(this._hass, config, { layouts: [], dimmers: [d.id] }),
-        hint: isSwitch
+      this._lightChips(body.querySelector(".room-chips"), d.area_id, (light) => {
+        const chosen = this._settings(d.id).lights || [];
+        const lights = chosen.includes(light) ? chosen.filter((l) => l !== light) : [...chosen, light];
+        setDimmer(this._hass, d.id, { lights: lights.length ? lights : null });
+      }, "id");
+      const hint = isDial
+        ? "Drag scenes into Button 1's order; quick presses step (or always step when Quick-off is off)."
+        : isSwitch
           ? "Drag the scenes into the order quick flips step through; the eye leaves one out, the pencil changes or copies one."
-          : "Drag the scenes into the order On steps through; the eye leaves one out, the pencil changes or copies one.",
-        resetTitle: "Back to Natural light and the presets; your own scenes stay as they are",
-        usual: () => shared.data?.dimmer_default || { order: [], hidden: [] },
-        keepOne: "A dimmer needs at least one scene to step through",
-        numbered: true,
-      });
-      body.appendChild(set.grid);
-      this._sets.set(d.id, set);
+          : "Drag the scenes into the order On steps through; the eye leaves one out, the pencil changes or copies one.";
+      const mainSet = this._makeSceneSet(d, "scenes", "dimmer_default", { layouts: [], dimmers: [d.id] }, hint);
+      body.appendChild(mainSet.grid);
+      this._sets.set(d.id, mainSet);
+      if (isDial) {
+        onActivate(body.querySelector(".spot-none"), () => setDimmer(this._hass, d.id, { spot: null }));
+        onActivate(body.querySelector(".spot-pick-toggle"), () => {
+          const k = `${d.id}:spot`;
+          if (this._picking.has(k)) this._picking.delete(k);
+          else this._picking.add(k);
+          this._arrange();
+        });
+        this._lightChips(body.querySelector(".spot-chips"), d.area_id, (light) => {
+          const chosen = this._settings(d.id).spot || [];
+          const spot = chosen.includes(light) ? chosen.filter((l) => l !== light) : [...chosen, light];
+          setDimmer(this._hass, d.id, { spot: spot.length ? spot : null });
+        }, "spotId");
+        for (const chip of body.querySelectorAll("[data-b4]")) {
+          onActivate(chip, () => setDimmer(this._hass, d.id, { button_4: chip.dataset.b4 }));
+        }
+        onActivate(body.querySelector(".quick-off"), () => {
+          setDimmer(this._hass, d.id, { quick_off: this._settings(d.id).quick_off === false });
+        });
+        const spotLabel = document.createElement("div");
+        spotLabel.className = "label";
+        spotLabel.textContent = "Button 2 & dial floor scene";
+        body.appendChild(spotLabel);
+        const spotSet = this._makeSceneSet(
+          d,
+          "spot_scenes",
+          "spot_default",
+          { layouts: [], dimmers: [], spot_dimmers: [d.id] },
+          "Button 2 steps through these (dial wakes into #1 after Button 2); twisting down at 1% shifts into #1."
+        );
+        body.appendChild(spotSet.grid);
+        this._spotSets.set(d.id, spotSet);
+      }
     }
 
     _summary(id) {
       const d = this._config.dimmers.find((x) => x.id === id);
-      const lights = this._settings(id).lights;
+      const settings = this._settings(id);
+      const lights = settings.lights;
       const set = this._sets.get(id);
       const scenes = set ? set.scenes.order.filter((s) => !set.scenes.hidden.includes(s) && !(set.noColour && COLOUR_SCENE_IDS.has(s))).length : 0;
       const controls = lights ? `${lights.length} light${lights.length === 1 ? "" : "s"}` : d?.area_name || "No area";
+      if (d?.kind === "tap_dial" && settings.spot?.length) {
+        return `${controls} · ${settings.spot.length} spot · ${scenes} scene${scenes === 1 ? "" : "s"}`;
+      }
       return `${controls} · ${scenes} scene${scenes === 1 ? "" : "s"}`;
     }
 
     _sharedChanged() {
       this._arrange();
+    }
+
+    _arrangeSet(set, saved, fallback, controls, editing) {
+      set.sync(shared.data?.custom);
+      set.noColour = controls.length > 0 && !mayShowColour(this._hass, controls);
+      set.arrange(sceneOrder(set.ids, saved, fallback, () => true), editing);
+      const editBtn = set.grid.querySelector(".edit");
+      if (editBtn) editBtn.hidden = !this._admin;
+      for (const { card } of set.tiles) card.inert = true;
+      return set.scenes.order.filter((s) => !set.scenes.hidden.includes(s) && !(set.noColour && COLOUR_SCENE_IDS.has(s))).length;
     }
 
     // Shows each dimmer's lights and scenes as set (editable for admins).
@@ -2223,23 +2348,40 @@
           chip.classList.toggle("on", chosen.includes(chip.dataset.id));
           chip.querySelector("span").textContent = this._hass?.states[chip.dataset.id]?.attributes.friendly_name || chip.dataset.id;
         }
+        const spotChips = el.querySelectorAll(".chip[data-spot-id]");
+        if (el.querySelector(".spot-chips")) {
+          const spotChosen = settings.spot || [];
+          const showSpotPicker = spotChosen.length > 0 || this._picking.has(`${id}:spot`);
+          el.querySelector(".chip.spot-none").classList.toggle("on", !spotChosen.length);
+          const spotToggle = el.querySelector(".spot-pick-toggle");
+          spotToggle.hidden = !this._admin;
+          spotToggle.classList.toggle("on", this._picking.has(`${id}:spot`));
+          spotToggle.querySelector("span").textContent = showSpotPicker && !spotChosen.length ? "Hide lights" : "Choose lights…";
+          for (const chip of spotChips) {
+            chip.hidden = !showSpotPicker;
+            chip.classList.toggle("on", spotChosen.includes(chip.dataset.spotId));
+            chip.querySelector("span").textContent = this._hass?.states[chip.dataset.spotId]?.attributes.friendly_name || chip.dataset.spotId;
+          }
+          const b4 = settings.button_4 || "other_rooms";
+          for (const chip of el.querySelectorAll("[data-b4]")) chip.classList.toggle("on", chip.dataset.b4 === b4);
+          el.querySelector(".quick-off").classList.toggle("on", settings.quick_off !== false);
+          el.querySelector(".b4-label").textContent = b4 === "whole_home" ? "All off" : "Others";
+          el.querySelector(".r-b4").title = b4 === "whole_home" ? "Button 4: turn whole home off" : "Button 4: turn other rooms off";
+        }
         for (const chip of el.querySelectorAll(".chip")) {
-          chip.disabled = !this._admin && !chip.classList.contains("pick-toggle");
+          chip.disabled = !this._admin && !chip.classList.contains("pick-toggle") && !chip.classList.contains("spot-pick-toggle");
           chip.setAttribute("aria-pressed", String(chip.classList.contains("on")));
         }
         const set = this._sets.get(id);
-        if (!set) continue;
-        set.sync(shared.data?.custom);
-        const controls = this._controls(id);
-        set.noColour = controls.length > 0 && !mayShowColour(this._hass, controls);
-        const editing = this._admin && this._editing === id;
-        set.arrange(sceneOrder(set.ids, settings.scenes, shared.data?.dimmer_default, () => true), editing);
-        const editBtn = set.grid.querySelector(".edit");
-        if (editBtn) editBtn.hidden = !this._admin;
-        const shownN = set.scenes.order.filter((s) => !set.scenes.hidden.includes(s) && !(set.noColour && COLOUR_SCENE_IDS.has(s))).length;
-        el.querySelector(".step-label").textContent = `${shownN} scene${shownN === 1 ? "" : "s"}`;
-        // They only show the scenes: a tap here mustn't set any lights.
-        for (const { card } of set.tiles) card.inert = true;
+        if (set) {
+          const shownN = this._arrangeSet(set, settings.scenes, shared.data?.dimmer_default, this._controls(id), this._admin && this._editing === id);
+          el.querySelector(".step-label").textContent = `${shownN} scene${shownN === 1 ? "" : "s"}`;
+        }
+        const spotSet = this._spotSets.get(id);
+        if (spotSet) {
+          const spotShownN = this._arrangeSet(spotSet, settings.spot_scenes, shared.data?.spot_default, this._spotControls(id), this._admin && this._editing === `${id}:spot`);
+          el.querySelector(".spot-step-label").textContent = `${spotShownN} scene${spotShownN === 1 ? "" : "s"}`;
+        }
       }
       super._arrange();
     }
@@ -2252,6 +2394,8 @@
         .remote { width: 88px; flex: none; padding: 5px; border-radius: 14px; display: flex; flex-direction: column; gap: 4px;
                   background: rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.04);
                   border: 1px solid var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.14)); }
+        .remote.remote-dial { width: 136px; border-radius: 18px; }
+        .dial-grid, .dial-ring { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; }
         .r-btn { border: 1px solid var(--divider-color, rgba(var(--rgb-primary-text-color, 33, 33, 33), 0.12));
                  background: var(--ha-card-background, var(--card-background-color, #fff)); color: var(--primary-text-color);
                  border-radius: 8px; padding: 6px 4px; display: flex; flex-direction: column; gap: 1px; align-items: center; text-align: center; }
